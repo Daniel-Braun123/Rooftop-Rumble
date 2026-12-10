@@ -24,10 +24,17 @@ test('Vier getrennte Sitzungen, drei Runden und Revanche', async ({ browser, bas
     await host.click('#setup button.hot')
     const code = await host.locator('.roomcode').innerText()
     expect(code).toMatch(/^[A-Z2-9]{6}$/)
+    const invite = host.locator('#room-invite')
+    const hasLan = await invite.count()
+    const roomUrl = hasLan ? await invite.inputValue() : baseURL + '/?room=' + code
+    const guestUrl = new URL(roomUrl)
+    expect(guestUrl.searchParams.get('room')).toBe(code)
+    if (hasLan) expect(['localhost', '127.0.0.1', '[::1]']).not.toContain(guestUrl.hostname)
     await all(async (p, i) => {
       if (!i) return
-      if (i === 1) await p.goto(baseURL + '/?room=' + code)
+      if (i === 1) await p.goto(roomUrl)
       else {
+        await p.goto(guestUrl.origin)
         await p.click('#join')
         await p.fill('#code', code)
       }

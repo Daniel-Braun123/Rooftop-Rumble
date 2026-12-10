@@ -8,6 +8,8 @@ Ziel dieser Fassung sind private Desktop-Partien mit zwei bis vier Personen und 
 
 ## Start und Einladung
 
+Für den Onlinebetrieb beschreibt `render.yaml` einen einzelnen kostenlosen Node-Web-Service in Frankfurt. Im Browser die öffentliche HTTPS-Adresse des Dienstes öffnen, **Raum erstellen** wählen und den Einladungslink teilen. Spielserver und WebSocket-Verbindung laufen auf derselben Domain. Räume bestehen im Arbeitsspeicher der laufenden Instanz.
+
 Unter Windows öffnet ein Doppelklick auf **Spielen.cmd** das Hauptmenü. Wenn der Server bereits läuft, öffnet sich nur der Browser. Beim ersten Start ohne vorbereitete Dateien installiert der Starter die npm-Abhängigkeiten und erstellt die Webversion. Alternativ im Spielordner mit Node.js 22.20 oder neuer starten.
 
 ```powershell
@@ -16,7 +18,9 @@ npm run build
 npm start
 ```
 
-Im Browser [localhost:5188](http://localhost:5188) öffnen. Für eine sofortige Partie **Mit Bots trainieren** wählen. Für die Freundesgruppe **Raum erstellen** wählen, Namen und Outfit festlegen und in der Lobby **Link kopieren** drücken. Die anderen öffnen den Link auf ihren Rechnern im gleichen Netzwerk. Sie können auch die im Terminal angegebene LAN-Adresse öffnen und den sechsstelligen Raumcode eingeben. Lokale Adressen sind nur im eigenen Netz erreichbar. Firewall und Gast-WLAN können Zugriffe zwischen Geräten verhindern.
+Auf dem Gastgeber-Rechner [localhost:5188](http://localhost:5188) öffnen und **Raum erstellen** wählen. Nach der Namenswahl zeigt die Lobby den **Einladungslink für deine Freunde**. **Link kopieren** drücken und den Link an die Freunde schicken. Sie öffnen ihn auf ihren eigenen Rechnern im selben WLAN, wählen einen Namen und treten direkt dem Raum bei. Der Spielserver läuft während der Partie auf dem Gastgeber-Rechner. Für das Training allein gibt es **Mit Bots trainieren**.
+
+Alternativ öffnen Gäste die beim Serverstart angezeigte WLAN-Adresse und geben unter **Raum beitreten** den sechsstelligen Code ein. Falls der Host spielen kann, die WLAN-Adresse auf den anderen Geräten aber nicht lädt, müssen das WLAN direkte Verbindungen zwischen seinen Geräten und die Host-Firewall eingehende TCP-Verbindungen zum Spielport (standardmäßig 5188) erlauben.
 
 Alle drücken **Bereit**, danach wählt die Raumleitung **Partie starten**. Bereits belegte Outfits werden durch eine freie Farbe ersetzt. Wer später beitritt, schaut bis zur nächsten Runde zu. Ein Neuladen desselben Tabs stellt die Sitzung für bis zu 15 Sekunden wieder her, wenn der Server erreichbar ist. Die Raumleitung geht bei einem Abbruch an die nächste verbundene Person. Drei Punkte beenden das Match. Die Raumleitung wählt **Revanche**. Alle müssen sich erneut bereit melden.
 
@@ -30,16 +34,29 @@ Alle drücken **Bereit**, danach wählt die Raumleitung **Partie starten**. Bere
 | F | Schubsen oder nach 0,6 Sekunden im Griff werfen |
 | Esc | Dialog schließen oder das Verlassen des Raumes bestätigen |
 
-Am Rand E halten und die Leertaste drücken, bevor die zwei Sekunden Haltezeit ablaufen. Wer eine hängende Person packt, muss 0,7 Sekunden rückwärts laufen. Die eigene Figur rutscht dabei in Richtung Abgrund. Einstellungen und Ton bleiben lokal gespeichert. Ein Menü pausiert die Online-Runde nicht.
+Am Rand E halten und die Leertaste drücken, bevor die zwei Sekunden Haltezeit ablaufen. Wer eine hängende Person packt, muss 0,7 Sekunden rückwärts laufen. Die eigene Figur rutscht dabei in Richtung Abgrund. Über dem Helm erscheinen die eigene Tastenbelegung und das Befreiungs- oder Wurffenster. Der unterbrochene Ring im Sprung schätzt die Landestelle anhand der aktuellen Geschwindigkeit. Einstellungen und Ton bleiben lokal gespeichert. Ein Menü pausiert die Online-Runde nicht.
+
+## Gameplay und Gestaltung
+
+Das [PRD](Rooftop-Rumble-PRD.md) beschreibt eine Stuntcrew, deren Kleidung, Haltung und Landungen vier Personen in der festen Kamera unterscheidbar machen. Der erste Spielstand hatte bereits den gemeinsamen 60-Hz-Spielkern, die Rettung an der Kante und sechs Einsturzwellen. Die vier Modelle teilten sich fast dieselbe Körperform. Beim Absprung entschied ein einzelner Simulationsschritt über die Eingabe, und das Befreiungsfenster war nur am unteren Bildrand beschriftet.
+
+| Referenz | Umsetzung auf Kran 17 |
+| --- | --- |
+| [Gang Beasts – Boneloaf / Double Fine](https://www.doublefine.com/games/gang-beasts) | Die Körperhaltung erzählt den Nahkampf. Beim Festhalten drehen sich die Schultern ein, beim Wurf folgt der Oberkörper, beim Treffer verlieren Arme und Beine ihre Laufhaltung. Alle vier Outfits haben dieselbe spielmechanische Reichweite. |
+| [Overgrowth – David Rosens GDC-Vortrag](https://media.gdcvault.com/GDC2014/Presentations/Rosen_David_Animation_Bootcamp_An.pdf) | Laufschritt und Armbewegung folgen dem Tempo. Beim Abbremsen verlagert sich das Gewicht. Die Fallgeschwindigkeit bestimmt, wie tief Hüfte und Knie bei der Landung einfedern. |
+| [Fall Guys – Hex-A-Gone](https://www.gamespot.com/articles/fall-guys-beginners-guide-how-to-win-every-round/1100-6480981/) | Offene Wege müssen erkennbar bleiben, während der Boden verschwindet. Ruhende Betonplatten tragen matte Aufdrucke. Gefährdete Platten bekommen zwei Sekunden vorher Risse und kräftige Schraffuren. Nach dem Bruch markieren Randstreifen die neue Absturzkante. |
+| [Celeste – Erläuterung der Entwickler zu Sprungtoleranzen](https://www.gamespot.com/articles/celeste-dev-explains-how-they-made-their-game-feel/1100-6474775/) | Nach dem letzten Bodenkontakt bleiben 90 ms für den Absprung. Eine bis zu 120 ms vor der Landung gedrückte Sprungtaste wird gespeichert. Ein knapp früher Wurf wartet ebenfalls bis zur Freigabe bei 0,6 s. |
 
 ## Technik und Prüfungen
 
 - Der Node-Server in `server.ts` verwaltet die Räume im Arbeitsspeicher. Er validiert Eingaben, rechnet mit 60 Schritten pro Sekunde und verschickt 20 Zustände pro Sekunde über WebSockets. Die Clients glätten bestätigte Positionen. Bei hoher Netzlaufzeit ist die Verzögerung spürbar.
 - `src/game/arena.ts` enthält Bewegung, Griffzustände, Sturz, Bots, Zeitplan und Wertung. Einfache zylindrische Kontakte und Höhenprüfungen erlauben kontrollierte Würfe. Das sichtbare Taumeln nutzt gefederte Armbewegungen und prozedurale Posen. Eine vollständige Gelenksimulation ist offen.
-- `src/game/scene.ts` baut die 25 Platten, dynamische Schatten, Sprungtuch und Lüfter in Three.js auf. `src/entities/runner.ts` animiert die vier Figuren. `src/main.ts` verbindet Tastatur, Lobby, Anzeige, kurze synthetische Geräusche und Netzwerk.
+- `src/game/scene.ts` führt Kamera, Figuren und Effekte zusammen. `src/game/roof.ts` baut die 25 Platten mit Unterzügen, Betonkern, Baustellenaufzug, Sprungtuch und Lüfter. `src/entities/crew.ts` modelliert die Outfits, `src/entities/runner.ts` animiert sie. `src/main.ts` verbindet Tastatur, Lobby, Anzeige, synthetische Geräusche und Netzwerk.
 - Die vier lokal ausgelieferten Grafiken unter `public` sind KI-generierte Spielgrafiken einschließlich der Figurenstudie aus dem PRD. Die Darstellung der Stadt ist eine Hintergrundgrafik. Die Spielwelt davor ist dreidimensional.
 - Für lokale Entwicklung `npm run dev` anstelle von `npm start` ausführen. Der Port ist über PORT einstellbar. `npm test` prüft die Simulation, `npm run build` die Typen und das Webpaket. `npm run test:browser` benötigt einen Build, Chrome und Port 5188. Laufende Server vorher auf den zu prüfenden Stand bringen. Screenshots stehen nach den Tests in `artifacts`.
-- Die Browserprüfungen decken echte Eingaben, einen Pixeltest, Training, Wiederverbinden, gleichzeitige Teilnahme, Wertung und Revanche ab. Vier unabhängige Sitzungen auf einem Rechner ersetzen keinen Test an vier physischen Rechnern. Der Server ist für ein vertrautes lokales Netz vorgesehen. Es gibt kein öffentliches Hosting, keine Nutzerkonten und keine dauerhafte Speicherung.
+- Die Browserprüfungen decken echte Eingaben, einen Pixeltest, Training, Wiederverbinden, gleichzeitige Teilnahme, Wertung und Revanche ab. Vier unabhängige Sitzungen auf einem Rechner ersetzen keinen Test an vier physischen Rechnern. Räume und Punkte bestehen bis zum Ende der Sitzung oder bis der Server neu startet.
+
+Im lokalen Grafiktest am 10.12.2026 lief das Bot-Training in Chrome 158 auf einer Intel Iris Xe mit Direct3D 11. Bei 1920 × 1080 Pixeln, Pixeldichte 1, aktiven Schatten und Kantenglättung wurden in 20 aufeinanderfolgenden Messsekunden 58 bis 60 Browserframes pro Sekunde gezählt. Der Median lag bei 60. Der im PRD vorgesehene Spielspaßtest mit zwei unabhängigen Vierergruppen steht aus.
 
 ## Verwendete Arbeitsgrundlagen
 

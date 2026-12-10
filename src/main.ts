@@ -16,7 +16,7 @@ import {
   Check,
   RotateCcw,
 } from 'lucide'
-import { colors, names, waves, empty, type State } from './game/arena.ts'
+import { colors, names, waves, escapeStart, escapeEnd, throwReady, empty, type State } from './game/arena.ts'
 import { createScene } from './game/scene'
 import { createSeededRandom } from './utils/random'
 
@@ -61,6 +61,52 @@ function noise(length = 0.07, frequency = 950, vol = 0.18) {
   src.buffer = b
   src.connect(filter).connect(gain).connect(audio.destination)
   src.start()
+}
+function tone(from: number, to: number, duration: number, type: OscillatorType, volume: number) {
+  if (quiet || audio?.state !== 'running') return
+  const osc = audio.createOscillator(),
+    gain = audio.createGain(),
+    now = audio.currentTime
+  osc.type = type
+  osc.frequency.setValueAtTime(from, now)
+  osc.frequency.exponentialRampToValueAtTime(to, now + duration)
+  gain.gain.setValueAtTime(0.001, now)
+  gain.gain.exponentialRampToValueAtTime(volume, now + 0.008)
+  gain.gain.exponentialRampToValueAtTime(0.001, now + duration)
+  osc.connect(gain).connect(audio.destination)
+  osc.start(now)
+  osc.stop(now + duration)
+}
+function actionSound(action: string) {
+  switch (action) {
+    case 'spring':
+      tone(155, 590, 0.21, 'sine', 0.13)
+      break
+    case 'vent':
+      noise(0.35, 1850, 0.29)
+      break
+    case 'grab':
+    case 'catch':
+      tone(990, 370, 0.07, 'triangle', 0.11)
+      noise(0.04, 3800, 0.24)
+      break
+    case 'save':
+    case 'free':
+      tone(350, 620, 0.13, 'triangle', 0.09)
+      break
+    case 'hit':
+      tone(142, 51, 0.13, 'sine', 0.22)
+      noise(0.095, 820, 0.56)
+      break
+    case 'throw':
+      noise(0.18, 1320, 0.31)
+      break
+    case 'out':
+      tone(270, 78, 0.28, 'triangle', 0.1)
+      break
+    default:
+      noise(0.07, 1450, 0.2)
+  }
 }
 document.addEventListener(
   'click',
@@ -331,12 +377,20 @@ function lobby(s: State) {
   const me = s.players.find((p) => p.id === id)!,
     host = id === s.host
   const all = s.players.length >= 2 && s.players.every((p) => p.ready && p.online)
+  const url = new URL(location.pathname, location.origin)
+  if (lan) url.hostname = lan
+  url.searchParams.set('room', s.code)
+  const shareable = !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
   $('lobby').innerHTML =
     '<h2>Lobby</h2><div class="row"><div class="roomcode">' +
     s.code +
     '</div><button class="chip" id="copy">' +
     icon('copy') +
-    'Link kopieren</button></div><label>Kran 17 &nbsp; / &nbsp; ' +
+    'Link kopieren</button></div>' +
+    (shareable
+      ? '<label for="room-invite">Einladungslink für deine Freunde</label><input id="room-invite" readonly>'
+      : '<p>Verbinde diesen Rechner mit dem WLAN und öffne die Lobby erneut, um Freunde einzuladen.</p>') +
+    '<label>Kran 17 &nbsp; / &nbsp; ' +
     s.players.length +
     ' von 4 Spielern</label>' +
     s.players
@@ -363,18 +417,25 @@ function lobby(s: State) {
     icon(all && host ? 'arrow' : 'check') +
     '</button>'
   $('ready').onclick = () => send({ type: all && host ? 'start' : 'ready' })
-  $('copy').onclick = async () => {
-    const url = new URL(location.href)
-    if (lan) url.hostname = lan
-    url.search = '?room=' + s.code
+  const copy = $('copy') as HTMLButtonElement
+  copy.disabled = !shareable
+  const field = $('room-invite') as HTMLInputElement | null
+  if (!field) return
+  field.value = url.href
+  field.onclick = () => field.select()
+  copy.onclick = async () => {
     try {
-      await navigator.clipboard.writeText(url.href)
+      if (navigator.clipboard) await navigator.clipboard.writeText(field.value)
+      else {
+        field.focus()
+        field.select()
+        if (!document.execCommand('copy')) throw new Error('manual-copy')
+      }
       toast('Einladungslink kopiert')
     } catch {
-      open('Einladungslink', '<input readonly id="invite">')
-      const i = $('invite') as HTMLInputElement
-      i.value = url.href
-      i.select()
+      field.focus()
+      field.select()
+      toast('Link markiert. Mit der Kopierfunktion deines Browsers kopieren.')
     }
   }
 }
@@ -407,11 +468,12 @@ function update(s: State) {
   }
   for (const p of s.players) {
     const prev = old?.players.find((a) => a.id === p.id)
-    if (prev && p.flash > 0 && p.flash > prev.flash) {
+    if (prev && p.flash > 0 && (p.flash > prev.flash || p.action !== prev.action)) {
       const hit = ['hit', 'throw', 'out'].includes(p.action)
       if (hit && p.id === id) view.impact()
-      noise(hit ? 0.25 : 0.11, hit ? 430 : p.action === 'grab' ? 4500 : 1600, hit ? 0.72 : 0.28)
+      actionSound(p.action)
     }
+    if (p.id === id && prev && prev.vy < -4 && p.y === 0) noise(0.09, 760, 0.3)
   }
   for (const t of waves)
     if (old && s.time >= t && old.time < t) {
@@ -442,7 +504,7 @@ function update(s: State) {
   if ($('scores').innerHTML !== scores) $('scores').innerHTML = scores
   const next = waves.find((t) => t > s.time) ?? Infinity
   const warning = next - s.time <= 2 ? 'Einsturz in ' + Math.ceil(next - s.time) + ' s' : ''
-  if (warning && warning !== $('warning').textContent) noise(0.18, 2400, 0.48)
+  if (warning && warning !== $('warning').textContent) tone(580, 450, 0.12, 'triangle', 0.11)
   $('warning').textContent = s.phase === 'play' ? warning : ''
   const keysText = (...ks: string[]) => '<kbd>' + ks.map(key).join(' ') + '</kbd>'
   let hint =
@@ -454,20 +516,20 @@ function update(s: State) {
     ' Greifen ' +
     keysText('push') +
     ' Schubsen'
-  if (!me.alive) hint = 'Du schaust zu · Nächste Runde bist du dabei'
+  if (!me.alive) hint = 'Ausgeschieden · Du steigst in der nächsten Runde wieder ein'
   else if (me.hang > 0) hint = keysText('jump') + ' Hochziehen!'
   else if (me.held >= 0)
     hint = me.tried
       ? 'Gepackt!'
-      : me.grip < 0.25
+      : me.grip < escapeStart
         ? 'Gleich befreien …'
-        : me.grip <= 0.55
+        : me.grip <= escapeEnd
           ? keysText('jump') + ' Jetzt befreien!'
           : 'Festgehalten'
   else if (me.holding >= 0)
     hint = s.players.some((q) => q.id === me.holding && q.hang > 0)
       ? 'Rückwärts gehen zum Retten'
-      : me.grip >= 0.6
+      : me.grip >= throwReady
         ? keysText('push') + ' Werfen!'
         : 'Halten …'
   if ($('actions').innerHTML !== hint) $('actions').innerHTML = hint
@@ -545,7 +607,12 @@ function animate(now: number) {
   const delta = Math.min(0.08, (now - prev) / 1000)
   prev = now
   clock += delta
-  if (view && state && state.phase !== 'lobby') view.draw(state, id, delta, clock, reduce)
+  if (view && state && state.phase !== 'lobby')
+    view.draw(state, id, delta, clock, reduce, {
+      jump: key('jump'),
+      grab: key('grab'),
+      push: key('push'),
+    })
   requestAnimationFrame(animate)
 }
 requestAnimationFrame(animate)

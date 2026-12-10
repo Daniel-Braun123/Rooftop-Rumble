@@ -29,6 +29,7 @@ test('Greifen, Werfen und erster Einsturz über zwei Browser', async ({ page: a,
     await Promise.all([a.keyboard.up('d'), a.keyboard.up('s'), b.keyboard.up('a'), b.keyboard.up('w')])
     await expect(b.locator('#actions')).toContainText(/Gleich befreien|Jetzt befreien|Festgehalten/)
     await expect(a.locator('#actions')).toContainText('Werfen!')
+    await expect(a.locator('.tag.mine.ready small')).toHaveText('F · Wurf')
     await a.keyboard.press('f')
     await a.keyboard.up('e')
     await Promise.all(
@@ -49,5 +50,42 @@ test('Greifen, Werfen und erster Einsturz über zwei Browser', async ({ page: a,
     await expect(b.locator('#lobby')).toBeVisible()
   } finally {
     await b.close()
+  }
+})
+
+test('Eigene Sprungtaste am Helm und Hochziehen mit reduzierter Bewegung', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  const guest = await browser.newPage()
+  try {
+    await Promise.all([page.goto(baseURL!), guest.goto(baseURL!)])
+    await page.click('#settings')
+    await page.locator('#reduce').check()
+    await page.click('#bind-jump')
+    await page.keyboard.press('q')
+    await page.keyboard.press('Escape')
+    await page.click('#create')
+    await page.click('#setup .hot')
+    const code = await page.locator('.roomcode').innerText()
+    await guest.click('#join')
+    await guest.fill('#code', code)
+    await guest.click('#setup .hot')
+    await Promise.all([page.click('#ready'), guest.click('#ready')])
+    await expect(page.locator('#ready')).toHaveText('Partie starten')
+    await page.click('#ready')
+    await page.waitForFunction(() => (window as any).__THREE_GAME_DIAGNOSTICS__.state.phase === 'play')
+    await page.keyboard.down('e')
+    await page.keyboard.down('a')
+    await expect(page.locator('.tag.mine small')).toHaveText('Q ↑')
+    await page.keyboard.up('a')
+    await expect(page.locator('.tag.mine progress')).toBeVisible()
+    await page.keyboard.press('q')
+    await page.keyboard.up('e')
+    await page.waitForFunction(() => (window as any).__THREE_GAME_DIAGNOSTICS__.state.players[0].grabs === 1)
+    await expect(page.locator('.tag.mine small')).toBeHidden()
+  } finally {
+    await guest.close()
   }
 })

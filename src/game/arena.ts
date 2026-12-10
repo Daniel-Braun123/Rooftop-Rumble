@@ -9,8 +9,12 @@ export const tiles = [1, 2, 3, 4, 1, 4, 5, 6, 5, 2, 3, 6, 0, 6, 3, 2, 5, 6, 5, 4
   }),
 )
 export const dt = 1 / 60
+export const escapeStart = 0.25,
+  escapeEnd = 0.55,
+  throwReady = 0.6
+export const gravity = 24
 export const empty = () => ({ x: 0, z: 0, jump: false, push: false, grab: false })
-export type Input = ReturnType<typeof empty>
+export type Input = ReturnType<typeof empty> & { grabbedAtPush?: boolean; grabbedAtJump?: boolean }
 export function player(id: number, name: string, bot = false) {
   return {
     id,
@@ -44,6 +48,9 @@ export function player(id: number, name: string, bot = false) {
     lock: false,
     action: '',
     flash: 0,
+    groundGrace: 0,
+    jumpBuffer: 0,
+    throwBuffer: 0,
   }
 }
 export type Player = ReturnType<typeof player>
@@ -132,6 +139,7 @@ export function release(s: State, p: Player) {
   }
   p.held = p.holding = -1
   p.grip = p.pull = 0
+  p.throwBuffer = 0
   p.cd = Math.max(p.cd, 0.2)
 }
 function strike(p: Player, q: Player, throwing: boolean) {
@@ -141,6 +149,7 @@ function strike(p: Player, q: Player, throwing: boolean) {
   q.vz = p.dz * (throwing ? 8 : 7)
   q.vy = throwing ? 4.3 : 2.2
   q.hang = 0
+  q.groundGrace = q.jumpBuffer = 0
   q.stun = throwing ? 0.46 : 0.24
   q.guard = q.stun + 0.8
   p.cd = 0.52
@@ -168,6 +177,7 @@ function catchEdge(p: Player, t: number) {
   p.x = ex - p.dx * 0.31
   p.z = ez - p.dz * 0.31
   p.hang = 2
+  p.groundGrace = p.jumpBuffer = 0
   p.y = -1.32
   p.vx = p.vy = p.vz = p.stun = 0
   act(p, 'catch')
@@ -175,7 +185,12 @@ function catchEdge(p: Player, t: number) {
 function move(p: Player, input: Input, s: State) {
   const t = s.time
   if (p.climb > 0) {
-    p.climb -= dt
+    p.climb = Math.max(0, p.climb - dt)
+    const progress = 1 - p.climb / 0.45
+    const over = clamp((progress - 0.32) / 0.68, 0, 1)
+    const reach = -0.31 + 0.86 * over * over * (3 - 2 * over)
+    p.x = p.edgeX + p.dx * reach
+    p.z = p.edgeZ + p.dz * reach
     p.y = -1.32 * Math.max(0, p.climb / 0.45)
     if (!floor(p.edgeX, p.edgeZ, t)) {
       p.climb = 0
@@ -194,7 +209,8 @@ function move(p: Player, input: Input, s: State) {
   }
   if (p.hang > 0) {
     p.hang -= dt
-    if (p.hang <= 0 || !floor(p.edgeX, p.edgeZ, t) || (!input.grab && p.held < 0)) {
+    const letGo = !input.grab && !(input.jump && input.grabbedAtJump)
+    if (p.hang <= 0 || !floor(p.edgeX, p.edgeZ, t) || (letGo && p.held < 0)) {
       const helper = s.players.find((q) => q.id === p.held)
       if (helper) {
         helper.x = p.x
@@ -213,30 +229,38 @@ function move(p: Player, input: Input, s: State) {
   }
   if (p.held >= 0) return
   const on = p.y === 0 && p.vy === 0 && floor(p.x, p.z, t)
+  p.groundGrace = on && p.stun <= 0 ? 0.09 : Math.max(0, p.groundGrace - dt)
+  p.jumpBuffer = input.jump && p.stun <= 0 && p.holding < 0 ? 0.12 : Math.max(0, p.jumpBuffer - dt)
   if (p.stun <= 0) {
     const f = p.holding >= 0 ? 3.15 : 6.5,
-      a = on ? 0.38 : 0.065
+      steering = Math.hypot(input.x, input.z) > 0.01,
+      reversing = p.vx * input.x + p.vz * input.z < -0.5,
+      a = on ? (reversing ? 0.42 : steering ? 0.32 : 0.28) : steering ? 0.07 : 0.025
     p.vx += (input.x * f - p.vx) * a
     p.vz += (input.z * f - p.vz) * a
-    if (on && input.jump && p.holding < 0) {
+    if (p.groundGrace > 0 && p.jumpBuffer > 0 && p.holding < 0) {
       p.vy = 8.35
+      p.y = Math.max(0, p.y)
+      p.groundGrace = p.jumpBuffer = 0
       act(p, 'jump')
     }
   }
-  if (t < 55 && t >= 8 && t % 8 < dt && on && Math.hypot(p.x - 4, p.z) < 1.43) {
+  if (t < 55 && t >= 8 && Math.round(t * 60) % 480 === 0 && on && Math.hypot(p.x - 4, p.z) < 1.43) {
     p.vy = 10.5
+    p.groundGrace = p.jumpBuffer = 0
     act(p, 'vent')
   }
   p.x += p.vx * dt
   p.z += p.vz * dt
   const prev = p.y
-  p.vy -= 24 * dt
+  p.vy -= gravity * dt
   p.y += p.vy * dt
   const under = floor(p.x, p.z, t)
   if (prev >= 0 && p.y <= 0 && under) {
     p.y = p.vy = 0
     if (t < 75 && Math.hypot(p.x + 4, p.z) < 1.35) {
       p.vy = 12.2
+      p.groundGrace = p.jumpBuffer = 0
       act(p, 'spring')
     }
   } else if (!under && input.grab && p.y < 0 && p.y >= -0.6 && p.vy < 0 && p.holding < 0) catchEdge(p, t)
@@ -249,36 +273,92 @@ function ai(p: Player, s: State): Input {
     input.jump = p.hang < 1.35
     return input
   }
-  const q = s.players.filter((v) => v.alive && v !== p).sort((a, b) => dist(p, a) - dist(p, b))[0]
-  if (!q) return input
-  const beat = Math.floor(t * 2 + p.id * 1.4)
-  const risk = !floor(p.x, p.z, t + 1.8) || p.y < 0
-  let x = risk ? -p.x : q.x - p.x,
-    z = risk ? -p.z : q.z - p.z
-  if (p.holding >= 0) {
-    x = p.x
-    z = p.z
+  if (p.held >= 0) {
+    input.jump = p.grip > 0.33 + 0.03 * p.id && (Math.floor(t) + p.id + s.round) % 3 === 0
+    return input
+  }
+  if (p.y < 0) {
     input.grab = true
-    input.push = p.grip > 0.68
-  } else if (!risk) {
-    if (dist(p, q) < 1.48 && beat % 3 !== 0) {
-      input.grab = beat % 3 === 1
-      input.push = !input.grab
+    return input
+  }
+  const held = s.players.find((q) => q.id === p.holding)
+  let x = 0,
+    z = 0,
+    pace = 0.84
+  const beat = Math.floor(t / 1.6) + p.id + s.round
+  if (!held && t < 2.4 + (p.id % 3) * 0.32) {
+    const lane = [0, 4, 0, -4][p.id]
+    x = lane - p.x
+    z = -p.z
+    pace = Math.min(0.82, Math.hypot(x, z))
+  } else if (held) {
+    input.grab = true
+    if (held.hang > 0) {
+      input.x = -p.dx
+      input.z = -p.dz
+      return input
     }
-    if (dist(p, q) > 2) {
-      x += Math.sin(t * 1.7 + p.id * 2) * 1.6
-      z += Math.cos(t + p.id) * 1.4
+    // Choose a real exposed edge, including the holes left by earlier waves.
+    let best = Infinity
+    for (const [dx, dz] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      let run = 0.5
+      while (run < 21 && floor(p.x + dx * run, p.z + dz * run, t + 0.5)) run += 0.5
+      const cost = run - 0.45 * (dx * p.dx + dz * p.dz)
+      if (cost < best) {
+        best = cost
+        x = dx
+        z = dz
+      }
+    }
+    if (best > 4 && beat % 3 !== 0) {
+      // In midfield use the approach direction; don't march every opponent to the rim.
+      x = p.dx
+      z = p.dz
+      pace = 0.23
+    } else pace = best < 1.6 ? 0.04 : 0.74
+    input.push = p.grip > (best < 4 ? 0.76 : 0.92)
+  } else if (!floor(p.x, p.z, t + 1.6)) {
+    const safe = tiles
+      .filter((tile) => tile.at > t + 2)
+      .sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z))[0]
+    x = safe.x - p.x
+    z = safe.z - p.z
+    pace = 1
+  } else {
+    const q = s.players
+      .filter((v) => v.alive && v !== p && v.y >= -1.4 && !v.climb)
+      .sort((a, b) => dist(p, a) - dist(p, b))[0]
+    if (!q) return input
+    x = q.x - p.x
+    z = q.z - p.z
+    const range = Math.hypot(x, z)
+    if (range < 1.6) {
+      // Stagger the short attacking windows so a group leaves openings to counter.
+      const recovering = (t + 0.42 * p.id) % 1.55 < 1.1
+      input.grab = q.hang > 0 || (!recovering && beat % 3 === 1)
+      input.push = !recovering && !input.grab
+      pace = recovering ? 0.17 : 0.48
+    } else if (range > 2.2) {
+      const side = Math.sin(t * 1.8 + p.id * 2) * 0.38
+      x += side * (q.z - p.z)
+      z -= side * (q.x - p.x)
     }
   }
-  if (p.y < 0) input.grab = true
-  input.jump =
-    p.held >= 0
-      ? p.grip > 0.34 && beat % 4 === 0
-      : !floor(p.x + x * 0.14, p.z + z * 0.14, t) && beat % 2 === 0
-  const len = Math.hypot(x, z) || 1,
-    pace = p.holding >= 0 ? 0.25 : beat % 4 === 0 ? 0.25 : 0.79
+  const len = Math.hypot(x, z) || 1
   input.x = (x / len) * pace
   input.z = (z / len) * pace
+  if (!held && !floor(p.x + (x / len) * 0.8, p.z + (z / len) * 0.8, t + 0.2)) {
+    input.jump = floor(p.x + (x / len) * 3.9, p.z + (z / len) * 3.9, t + 0.7)
+    if (!input.jump) {
+      input.x = -p.x / 10
+      input.z = -p.z / 10
+    }
+  }
   return input
 }
 function processActions(s: State, live: Player[], inputs: Map<number, Input>) {
@@ -297,7 +377,9 @@ function processActions(s: State, live: Player[], inputs: Map<number, Input>) {
     }
     if (p.holding >= 0) {
       const q = live.find((v) => v.id === p.holding)
-      if (!q || !a.grab || p.y < 0) {
+      // F and the following E release may arrive before the same 60 Hz step.
+      const releasedAfterThrow = a.push && a.grabbedAtPush && p.grip + dt >= throwReady && q && !q.hang
+      if (!q || (!a.grab && !releasedAfterThrow) || p.y < 0) {
         release(s, p)
         continue
       }
@@ -314,9 +396,10 @@ function processActions(s: State, live: Player[], inputs: Map<number, Input>) {
       const b = inputs.get(q.id)!
       if (b.jump && !q.tried) {
         q.tried = true
-        if (p.grip >= 0.25 && p.grip <= 0.55) {
+        if (p.grip >= escapeStart && p.grip <= escapeEnd) {
           release(s, p)
           q.guard = 0.8
+          b.jump = false
           act(q, 'free')
           continue
         }
@@ -325,7 +408,8 @@ function processActions(s: State, live: Player[], inputs: Map<number, Input>) {
         release(s, p)
         continue
       }
-      if (a.push && p.grip >= 0.6) {
+      p.throwBuffer = a.push ? 0.12 : Math.max(0, p.throwBuffer - dt)
+      if (p.throwBuffer > 0 && p.grip >= throwReady) {
         release(s, p)
         strike(p, q, true)
       }
@@ -353,6 +437,7 @@ function processActions(s: State, live: Player[], inputs: Map<number, Input>) {
     p.holding = q.id
     q.held = p.id
     q.tried = false
+    q.groundGrace = q.jumpBuffer = 0
     p.grip = q.grip = 0
     act(p, 'grab')
     if (q.hang > 0) {
@@ -375,7 +460,7 @@ export function tick(s: State, controls: Map<number, Input>) {
   s.time = Math.round((s.time + dt) * 60) / 60
   const inputs = new Map<number, Input>()
   for (const p of live) {
-    inputs.set(p.id, p.bot ? ai(p, s) : (controls.get(p.id) ?? empty()))
+    inputs.set(p.id, p.bot ? ai(p, s) : { ...(controls.get(p.id) ?? empty()) })
     p.cd -= dt
     p.guard -= dt
     p.stun -= dt

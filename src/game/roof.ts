@@ -1,0 +1,421 @@
+import * as T from 'three'
+import { tiles } from './arena'
+import { createSeededRandom } from '../utils/random'
+import { bake, cube, joint, orb, profile, solid } from './solid'
+
+const rng = createSeededRandom(1703)
+const navy = '#24333e',
+  steel = '#4b6067',
+  rust = '#965137',
+  orange = '#df8737',
+  ivory = '#ded9be'
+const cylinder = profile(
+  [
+    [-0.5, 0],
+    [-0.5, 0.5],
+    [0.5, 0.5],
+    [0.5, 0],
+  ],
+  48,
+)
+const box = (g: T.Object3D, c: string, x: number, y: number, z: number, w: number, h: number, d: number) =>
+  solid(g, cube, c, x, y, z, w, h, d)
+const drum = (g: T.Object3D, c: string, x: number, y: number, z: number, w: number, h: number) =>
+  solid(g, cylinder, c, x, y, z, w, h, w)
+function beam(g: T.Object3D, c: string, a: number[], b: number[], thick: number) {
+  const start = new T.Vector3(...a),
+    end = new T.Vector3(...b),
+    dir = end.clone().sub(start)
+  const bar = box(g, c, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, thick, dir.length(), thick)
+  bar.quaternion.setFromUnitVectors(new T.Vector3(0, 1, 0), dir.normalize())
+}
+function texture(canvas: HTMLCanvasElement) {
+  const tex = new T.CanvasTexture(canvas)
+  tex.colorSpace = T.SRGBColorSpace
+  tex.anisotropy = 4
+  return tex
+}
+
+function deckAtlas() {
+  const c = document.createElement('canvas'),
+    tile = 320
+  c.width = c.height = tile * 5
+  const b = c.getContext('2d')!
+  for (let row = 0; row < 5; row++)
+    for (let col = 0; col < 5; col++) {
+      b.save()
+      b.translate(col * tile, row * tile)
+      const outer = col === 0 || row === 0 || col === 4 || row === 4
+      b.fillStyle = outer
+        ? ['#787e85', '#86868a', '#828d96'][(col * 3 + row) % 3]
+        : ['#a4a8a8', '#a7aaa5', '#929da0'][(row + col) % 3]
+      b.fillRect(0, 0, tile, tile)
+      // Formwork seams, fine aggregate and recessed lifting eyes.
+      const grad = b.createLinearGradient(0, 0, 290, 320)
+      grad.addColorStop(0, '#f6dab31d')
+      grad.addColorStop(0.58, '#31434500')
+      grad.addColorStop(1, '#24393e30')
+      b.fillStyle = grad
+      b.fillRect(0, 0, tile, tile)
+      for (let i = 0; i < 1900; i++) {
+        b.fillStyle = i % 2 ? '#e4e6d51d' : '#3446551a'
+        b.fillRect(rng() * tile, rng() * tile, rng() * 4 + 0.6, rng() * 2 + 0.6)
+      }
+      for (let i = 0; i < 26; i++) {
+        const x = rng() * tile,
+          y = rng() * tile,
+          r = 6 + rng() * 60
+        const stain = b.createRadialGradient(x, y, 0, x, y, r)
+        stain.addColorStop(0, i % 3 ? '#1e2e3a12' : '#fff0c51f')
+        stain.addColorStop(1, '#a8a89900')
+        b.fillStyle = stain
+        b.fillRect(x - r, y - r, 2 * r, 2 * r)
+      }
+      b.strokeStyle = '#d5dad074'
+      b.lineWidth = 2
+      b.strokeRect(4, 4, tile - 8, tile - 8)
+      for (const x of [16, tile - 16])
+        for (const y of [16, tile - 16]) {
+          b.fillStyle = '#575e5d'
+          b.fillRect(x - 4, y - 2, 8, 4)
+          b.fillStyle = '#d2d3c7'
+          b.fillRect(x - 4, y + 2, 8, 2)
+        }
+      if (outer) {
+        b.fillStyle = '#394b51a8'
+        b.font = 'bold 14px monospace'
+        b.fillText(String.fromCharCode(65 + row) + '–0' + (col + 1), 28, 44)
+      } else if (row !== 2 && col !== 2) {
+        b.strokeStyle = '#e2debfaf'
+        b.lineWidth = 7
+        for (let corner = 0; corner < 4; corner++) {
+          b.save()
+          b.translate(160, 160)
+          b.rotate((corner * Math.PI) / 2)
+          b.beginPath()
+          b.moveTo(-73, -39)
+          b.lineTo(-73, -73)
+          b.lineTo(-39, -73)
+          b.stroke()
+          b.restore()
+        }
+      }
+      b.restore()
+    }
+  const mid = c.width / 2
+  b.save()
+  b.translate(mid, mid)
+  b.strokeStyle = '#e7e1c4ad'
+  b.lineWidth = 8
+  b.beginPath()
+  b.arc(0, 0, 435, 0, Math.PI * 2)
+  b.stroke()
+  b.lineWidth = 2
+  b.setLineDash([12, 12])
+  b.beginPath()
+  b.arc(0, 0, 447, 0, Math.PI * 2)
+  b.stroke()
+  b.setLineDash([])
+  for (let i = 0; i < 4; i++) {
+    b.rotate(Math.PI / 2)
+    b.fillStyle = '#e9e6d1bc'
+    b.fillRect(-6, 410, 12, 52)
+    b.fillRect(-38, 577, 76, 5)
+    b.fillStyle = '#52656a7c'
+    b.fillRect(-38, 586, 76, 3)
+  }
+  b.fillStyle = '#526e71'
+  b.beginPath()
+  b.arc(0, 0, 131, 0, Math.PI * 2)
+  b.fill()
+  b.strokeStyle = '#dfdabc'
+  b.lineWidth = 4
+  b.beginPath()
+  b.arc(0, 0, 122, 0, Math.PI * 2)
+  b.stroke()
+  b.fillStyle = '#eae4c8'
+  b.textAlign = 'center'
+  b.font = '900 179px "Arial Black", Arial'
+  b.fillText('17', 0, 62)
+  b.font = 'bold 18px monospace'
+  b.fillText('K R A N', 0, -73)
+  for (const s of [-1, 1]) {
+    b.fillStyle = s === -1 ? '#28766e' : '#955334'
+    b.fillRect(s * tile - 86, 125, 172, 26)
+    b.fillStyle = '#f0e9ce'
+    b.font = 'bold 17px monospace'
+    b.fillText(s === -1 ? 'SPRUNGTUCH' : 'LÜFTUNG', s * tile, 144)
+  }
+  b.restore()
+  for (let i = 0; i < 10500; i++) {
+    b.fillStyle = i % 2 ? '#777f7b45' : '#dfdcc52e'
+    b.fillRect(rng() * c.width, rng() * c.height, 1 + rng() * 5, 1 + rng() * 2)
+  }
+  const map = texture(c)
+  const concrete = new Image()
+  concrete.onload = () => {
+    b.save()
+    b.globalCompositeOperation = 'soft-light'
+    b.globalAlpha = 0.72
+    b.drawImage(concrete, 0, 0, c.width, c.height)
+    b.restore()
+    map.needsUpdate = true
+  }
+  concrete.src = '/concrete.png'
+  return new T.MeshLambertMaterial({ map })
+}
+function caution() {
+  const c = document.createElement('canvas')
+  c.width = 256
+  c.height = 64
+  const b = c.getContext('2d')!
+  b.fillStyle = '#e3a83c'
+  b.fillRect(0, 0, 256, 64)
+  b.fillStyle = '#303940'
+  for (let x = -64; x < 256; x += 64) {
+    b.beginPath()
+    b.moveTo(x, 0)
+    b.lineTo(x + 31, 0)
+    b.lineTo(x + 65, 64)
+    b.lineTo(x + 34, 64)
+    b.fill()
+  }
+  return new T.MeshLambertMaterial({ map: texture(c) })
+}
+function breakWarning() {
+  const c = document.createElement('canvas')
+  c.width = c.height = 256
+  const b = c.getContext('2d')!
+  b.fillStyle = '#e7a14e'
+  b.fillRect(0, 0, 256, 256)
+  b.fillStyle = '#c16136'
+  for (let x = -256; x < 256; x += 52) {
+    b.beginPath()
+    b.moveTo(x, 0)
+    b.lineTo(x + 16, 0)
+    b.lineTo(x + 272, 256)
+    b.lineTo(x + 256, 256)
+    b.fill()
+  }
+  b.strokeStyle = '#673e32'
+  b.lineWidth = 6
+  b.strokeRect(7, 7, 242, 242)
+  for (const path of [
+    [
+      [17, 0],
+      [53, 63],
+      [47, 83],
+      [110, 119],
+      [124, 147],
+      [170, 166],
+      [207, 232],
+      [238, 256],
+    ],
+    [
+      [47, 83],
+      [9, 115],
+      [0, 141],
+    ],
+    [
+      [170, 166],
+      [186, 110],
+      [230, 79],
+      [255, 73],
+    ],
+  ]) {
+    b.beginPath()
+    path.forEach(([x, y], i) => (i ? b.lineTo(x, y) : b.moveTo(x, y)))
+    b.stroke()
+  }
+  return new T.MeshLambertMaterial({ map: texture(c) })
+}
+
+function infrastructure(scene: T.Scene) {
+  const frame = joint(scene)
+  // Recessed service core below the elimination plane and open steel bays below the deck.
+  box(frame, '#39495a', 0, -17.2, 0, 8.35, 20, 8.35)
+  for (let k = 0; k < 4; k++) {
+    const wall = joint(frame)
+    wall.rotation.y = (k * Math.PI) / 2
+    for (let y = -9; y > -21; y -= 3) {
+      box(wall, navy, 0, y, 4.21, 8.24, 2.1, 0.12)
+      for (let x = -3; x <= 3; x += 1.2)
+        box(wall, Math.round((x + y) * 3) % 4 === 0 ? '#aa7d50' : '#495966', x, y, 4.3, 0.79, 1.53, 0.1)
+      box(wall, steel, 0, y - 1.24, 4.3, 8.4, 0.22, 0.33)
+    }
+    for (const x of [-3.6, 3.6]) {
+      box(wall, navy, x, -4.55, 3.6, 0.34, 6.1, 0.36)
+      box(wall, steel, x, -4.55, 3.67, 0.43, 6.1, 0.11)
+    }
+    beam(wall, steel, [-3.6, -7.55, 3.63], [3.6, -1.7, 3.63], 0.18)
+    box(wall, navy, 0, -4.65, 3.6, 7.4, 0.24, 0.35)
+    bake(wall)
+  }
+  bake(frame)
+  // The neighbouring site's lift is across the street, outside every jump arc.
+  const lift = joint(scene, -17, -0.55, -6)
+  const ochre = '#b57941',
+    blue = '#43586a'
+  for (const x of [-0.61, 0.61]) for (const z of [-0.61, 0.61]) box(lift, ochre, x, -6, z, 0.13, 18, 0.13)
+  for (let y = -14; y < 2.6; y += 1.55) {
+    for (const z of [-0.61, 0.61]) {
+      box(lift, ochre, 0, y, z, 1.3, 0.09, 0.11)
+      beam(lift, ochre, [-0.61, y, z], [0.61, y + 1.55, z], 0.085)
+    }
+    for (const x of [-0.61, 0.61]) beam(lift, ochre, [x, y, -0.61], [x, y + 1.55, 0.61], 0.085)
+  }
+  box(lift, blue, -1.62, -2.36, 0, 2.0, 0.22, 2.26)
+  box(lift, '#ae5836', -1.62, -0.51, 0, 2.05, 0.17, 2.27)
+  for (const z of [-1.03, 1.03]) {
+    box(lift, orange, -1.61, -1.98, z, 1.88, 0.62, 0.09)
+    for (let i = 0; i < 8; i++) box(lift, blue, -2.5 + i * 0.25, -1.18, z, 0.04, 1.24, 0.045)
+    box(lift, blue, -1.61, -1.28, z, 1.9, 0.05, 0.06)
+  }
+  for (const x of [-2.5, -0.74]) for (const z of [-1.03, 1.03]) box(lift, blue, x, -1.4, z, 0.1, 1.9, 0.1)
+  bake(lift)
+}
+
+function jumpBed(pad: T.Group) {
+  drum(pad, navy, 0, 0.065, 0, 2.82, 0.14)
+  drum(pad, '#54bbb0', 0, 0.149, 0, 2.65, 0.06)
+  drum(pad, '#24494f', 0, 0.183, 0, 2.38, 0.056)
+  for (let i = 0; i < 16; i++) {
+    const a = (i * Math.PI) / 8
+    box(pad, ivory, Math.sin(a) * 1.24, 0.19, Math.cos(a) * 1.24, 0.052, 0.04, 0.16).rotation.y = a
+  }
+  for (const z of [-0.24, 0.28])
+    for (const side of [-1, 1])
+      box(pad, '#bdebd5', side * 0.22, 0.221, z, 0.56, 0.018, 0.105).rotation.y = -side * 0.56
+  bake(pad)
+}
+function airVent(group: T.Group, fan: T.Group, wind: T.Group) {
+  drum(group, rust, 0, 0.053, 0, 2.86, 0.13)
+  drum(group, navy, 0, 0.13, 0, 2.64, 0.09)
+  for (let i = 0; i < 7; i++) {
+    const a = (i * Math.PI * 2) / 7
+    solid(fan, orb, '#a2b3ad', 0.61 * Math.sin(a), 0.204, 0.61 * Math.cos(a), 0.5, 0.095, 1.0).rotation.y =
+      a + 0.48
+  }
+  drum(fan, orange, 0, 0.23, 0, 0.52, 0.11)
+  for (let i = -3; i <= 3; i++)
+    box(group, '#5d6e72', i * 0.31, 0.277, 0, 0.048, 0.045, 2 * Math.sqrt(1.49 - i * i * 0.0961))
+  for (let i = 0; i < 3; i++) {
+    const a = (i * Math.PI * 2) / 3,
+      x = Math.sin(a) * 0.94,
+      z = Math.cos(a) * 0.94
+    beam(wind, '#e1f3e5', [x, 0.0, z], [x, 0.57, z], 0.085)
+    for (const s of [-1, 1]) beam(wind, '#e1f3e5', [x + s * 0.2, 0.36, z], [x, 0.64, z], 0.075)
+  }
+  bake(wind)
+  bake(fan)
+}
+
+export function rooftop(scene: T.Scene) {
+  infrastructure(scene)
+  const surfaceMat = deckAtlas(),
+    warning = breakWarning(),
+    stripe = caution()
+  const warningGeo = new T.PlaneGeometry(3.96, 3.96),
+    edgeGeo = new T.PlaneGeometry(3.92, 0.17)
+  const pad = new T.Group(),
+    fan = new T.Group(),
+    wind = new T.Group()
+  const blocks = tiles.map(({ x, z, at }) => {
+    const group = joint(scene, x, 0, z),
+      geo = new T.PlaneGeometry(3.96, 3.96)
+    const uv = geo.attributes.uv
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, (uv.getX(i) + 2 + x / 4) / 5, (uv.getY(i) + 2 - z / 4) / 5)
+    const surface = new T.Mesh(geo, surfaceMat)
+    surface.rotation.x = -Math.PI / 2
+    surface.receiveShadow = true
+    group.add(surface)
+    box(group, '#787e7b', 0, -0.17, 0, 3.98, 0.32, 3.98)
+    box(group, navy, 0, -0.43, 0, 3.88, 0.2, 3.88)
+    const edges: { mesh: T.Mesh; at: number }[] = []
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2,
+        nx = Math.round(Math.sin(a)),
+        nz = Math.round(Math.cos(a))
+      const next = tiles.find((q) => q.x === x + nx * 4 && q.z === z + nz * 4)
+      if (!next || next.at < at) {
+        const edge = new T.Mesh(edgeGeo, stripe)
+        edge.rotation.order = 'YXZ'
+        edge.rotation.set(-Math.PI / 2, a, 0, 'YXZ')
+        edge.position.set(nx * 1.86, 0.015, nz * 1.86)
+        group.add(edge)
+        edges.push({ mesh: edge, at: next?.at ?? 0 })
+      }
+      const fascia = joint(group)
+      fascia.rotation.y = a
+      box(fascia, steel, 0, -1.04, 1.72, 3.64, 0.12, 0.2)
+      for (let k = 0; k < 4; k++) {
+        const sx = -1.76 + k * 0.88
+        beam(
+          fascia,
+          k % 2 ? steel : rust,
+          [sx, k % 2 ? -0.98 : -0.49, 1.72],
+          [sx + 0.88, k % 2 ? -0.49 : -0.98, 1.72],
+          0.085,
+        )
+      }
+      if (!next) {
+        box(fascia, navy, 0, -0.21, 2.01, 2.96, 0.21, 0.048)
+        for (const sx of [-1.46, 0, 1.46])
+          box(fascia, sx === 0 ? '#f4d596' : orange, sx, -0.21, 2.045, sx === 0 ? 0.85 : 0.19, 0.08, 0.026)
+      }
+      // Flatten each frame into the slab before batching.
+      for (const piece of [...fascia.children]) {
+        piece.applyMatrix4(new T.Matrix4().makeRotationY(a))
+        group.add(piece)
+      }
+      group.remove(fascia)
+    }
+    if (Math.abs(x) === 8 && Math.abs(z) === 8) {
+      const sx = Math.sign(x) * 1.73,
+        sz = Math.sign(z) * 1.73
+      drum(group, navy, sx, 0.09, sz, 0.3, 0.19)
+      drum(group, '#ffe0a2', sx, 0.27, sz, 0.13, 0.2)
+      drum(group, rust, sx, 0.39, sz, 0.21, 0.05)
+    }
+    if (z === 0 && x === -4) {
+      group.add(pad)
+      jumpBed(pad)
+    }
+    if (z === 0 && x === 4) {
+      group.add(fan, wind)
+      airVent(group, fan, wind)
+    }
+    bake(group)
+    return { group, surface, geo, at, x, z, edges }
+  })
+  let lastTime = 0,
+    bedKick = 0,
+    fanAngle = 0
+  return (time: number, delta: number, reduce: boolean, bounce: boolean) => {
+    if (time < lastTime) {
+      bedKick = 0
+      fanAngle = 0
+    }
+    lastTime = time
+    bedKick = bounce ? 1 : Math.max(0, bedKick - delta * 4)
+    for (const { group, surface, geo, at, x, z, edges } of blocks) {
+      const age = time - at
+      group.visible = age < 1.38
+      if (!group.visible) continue
+      const warn = age >= -2 && age < 0
+      surface.material = warn ? warning : surfaceMat
+      surface.geometry = warn ? warningGeo : geo
+      group.position.y = age > 0 ? -17 * age * age : warn && !reduce ? 0.025 * Math.sin(time * 34) : 0
+      group.rotation.z = age > 0 ? age * 0.58 * Math.sign(x || z) : 0
+      group.rotation.x = age > 0 ? age * 0.22 * Math.sign(z) : 0
+      for (const edge of edges) edge.mesh.visible = edge.at <= time
+    }
+    warning.emissive.setRGB(reduce ? 0.08 : 0.11 + 0.06 * Math.sin(time * 6), 0.022, 0)
+    pad.scale.y = time >= 75 ? 0.18 : 1 + (!reduce ? Math.sin(bedKick * Math.PI * 2) * bedKick * 0.36 : 0)
+    const cycle = time % 8
+    if (time < 55) fanAngle += delta * (cycle > 7 ? 14 : cycle < 0.5 && time >= 8 ? 26 : 2.5)
+    fan.rotation.y = fanAngle
+    wind.visible = time < 55 && (cycle >= 7 || (time >= 8 && cycle < 0.55))
+    wind.position.y = reduce ? 0.62 : 0.35 + ((time * 2.7) % 1.2)
+  }
+}

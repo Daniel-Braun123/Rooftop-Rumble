@@ -479,7 +479,7 @@ p {
 #world {
   display: none;
   background:
-    linear-gradient(#071d3740, #03162d63),
+    radial-gradient(ellipse at 50% 40%, #42566412 27%, #10283f62 78%, #07172799),
     url(/city.png) center/cover;
 }
 body.playing #world {
@@ -526,17 +526,46 @@ body.playing #world {
 }
 .clock {
   top: 2.5vh;
-  padding: 6px 21px;
+  padding: 5px 17px;
+  border-bottom: 2px solid #d5cfab;
+  background: #12212af2;
+}
+.clock span {
+  color: #d7ddce;
+  font-size: 13px;
 }
 .clock strong {
   font: 400 29px Anton;
   letter-spacing: 1px;
 }
-#scores {
+.standings {
   position: absolute;
   top: 2.5vh;
   left: 2vw;
-  padding: 8px 13px;
+  min-width: 134px;
+}
+.arena-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #d9decb;
+  color: #1d3136;
+  border-radius: 4px 4px 0 0;
+  padding: 5px 12px;
+  font: 800 15px var(--cond);
+  letter-spacing: 1.8px;
+  text-transform: uppercase;
+  text-shadow: none;
+}
+.arena-name .slashes {
+  width: 18px;
+  height: 9px;
+  background: repeating-linear-gradient(90deg, #274246 0 4px, transparent 4px 7px);
+}
+#scores {
+  background: #101f2aeb;
+  padding: 4px 12px;
+  border-radius: 0 0 4px 4px;
 }
 #scores div {
   display: flex;
@@ -570,8 +599,10 @@ body.playing #world {
 }
 #warning {
   top: 12%;
-  background: #e5541a;
-  color: white;
+  background: #ffba67;
+  color: #352418;
+  border: 2px solid #583e32;
+  text-shadow: none;
   padding: 7px 16px;
 }
 #warning:empty,
@@ -620,6 +651,19 @@ body.playing #world {
   background: white;
   color: var(--ink);
   border-color: white;
+}
+.tag small {
+  display: block;
+  font-size: 11px;
+  letter-spacing: 0.3px;
+}
+.tag.ready {
+  background: #b7f2ce;
+  color: #152b2a;
+  border-color: #b7f2ce;
+}
+.tag.ready progress {
+  accent-color: #17866f;
 }
 .tag:after {
   content: '';
@@ -709,7 +753,7 @@ body.playing #world {
     width: 37px;
     height: 37px;
   }
-  #scores {
+  .standings {
     top: 11%;
     font-size: 12px;
   }

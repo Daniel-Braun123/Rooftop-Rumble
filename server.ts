@@ -70,9 +70,16 @@ function remove(g: Game, c: Client) {
   }
   broadcast(g)
 }
-const lan = Object.values(networkInterfaces())
-  .flat()
-  .find((n) => n?.family === 'IPv4' && !n.internal && /^(192\.168\.|10\.)/.test(n.address))?.address
+function wlanAddress() {
+  const candidates = Object.entries(networkInterfaces()).flatMap(([name, addresses]) => {
+    if (/virtual|vethernet|vpn|docker|wsl|vmnet|vbox|tailscale|wireguard|^(tun|tap)\d/i.test(name)) return []
+    const wifi = /wi[ -]?fi|wlan|wireless|^wl[a-z0-9]+$/i.test(name)
+    return (addresses ?? [])
+      .filter((n) => n.family === 'IPv4' && !n.internal && !n.address.startsWith('169.254.'))
+      .map((n) => ({ address: n.address, wifi }))
+  })
+  return (candidates.find((n) => n.wifi) ?? candidates[0])?.address
+}
 sockets.on('connection', (ws, req) => {
   if (
     req.headers.origin &&
@@ -90,10 +97,9 @@ sockets.on('connection', (ws, req) => {
       id: c.p.id,
       key: c.key,
       code: g.s.code,
-      lan:
-        req.headers.host?.startsWith('localhost:') || req.headers.host?.startsWith('127.0.0.1:')
-          ? lan
-          : undefined,
+      lan: /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host ?? '')
+        ? wlanAddress()
+        : undefined,
     })
     broadcast(g)
   }
@@ -171,13 +177,15 @@ sockets.on('connection', (ws, req) => {
         z = Number(a.z) || 0,
         d = Math.max(1, Math.hypot(x, z))
       if (!Number.isFinite(d)) return
-      const prev = g.keys.get(p.id) ?? empty()
+      const prev: Input = g.keys.get(p.id) ?? empty()
       g.keys.set(p.id, {
         x: x / d,
         z: z / d,
         grab: !!a.grab,
         jump: prev.jump || !!a.jump,
         push: prev.push || !!a.push,
+        grabbedAtPush: !!(a.push && a.grab) || prev.grabbedAtPush === true,
+        grabbedAtJump: !!(a.jump && a.grab) || prev.grabbedAtJump === true,
       })
       c.last = performance.now()
       return
@@ -243,12 +251,14 @@ setInterval(() => {
       if (!g.clients.length || g.s.phase === 'lobby' || g.s.phase === 'end') continue
       const phase = g.s.phase
       tick(g.s, g.keys)
-      for (const input of g.keys.values()) input.jump = input.push = false
+      for (const input of g.keys.values())
+        input.jump = input.push = input.grabbedAtPush = input.grabbedAtJump = false
       if (phase !== g.s.phase) g.keys.clear()
       if (frame % 3 === 0 || phase !== g.s.phase) broadcast(g)
     }
   }
 }, 6)
-server.listen(port, '0.0.0.0', () =>
-  console.log('Rooftop Rumble  http://localhost:' + port + '  LAN http://' + lan + ':' + port),
-)
+server.listen(port, '0.0.0.0', () => {
+  const ip = wlanAddress()
+  console.log('Rooftop Rumble  http://localhost:' + port + (ip ? '  WLAN http://' + ip + ':' + port : ''))
+})
