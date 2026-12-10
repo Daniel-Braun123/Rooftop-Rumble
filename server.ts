@@ -127,9 +127,16 @@ sockets.on('connection', (ws, req) => {
       if (!game) return error('Raum nicht gefunden. Prüfe deinen Code.')
       const s = game.s
       if (a.type === 'back') {
-        const old = game.clients.find((b) => b.key === a.key && !b.ws)
+        const old = game.clients.find((b) => b.key === a.key)
         if (!old) return error('Dein Platz ist nicht mehr reserviert.')
+        // A refresh can reach the proxy before it forwards the previous socket's close.
+        const previous = old.ws
         old.ws = ws
+        if (previous) {
+          old.key = randomBytes(24).toString('hex')
+          game.keys.delete(old.p.id)
+          previous.close(4001, 'Session resumed elsewhere')
+        }
         old.p.online = true
         c = old
         g = game
@@ -162,6 +169,7 @@ sockets.on('connection', (ws, req) => {
       welcome()
       return
     }
+    if (c.ws !== ws) return
     const s = g.s,
       p = c.p
     if (a.type === 'leave') {

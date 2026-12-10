@@ -329,7 +329,11 @@ function home() {
 }
 function connect() {
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/game')
-  ws.onclose = () => {
+  ws.onclose = (event) => {
+    if (event.code === 4001) {
+      home()
+      toast('Du spielst jetzt in einem anderen Tab.')
+    }
     $('connection').classList.remove('online')
     $('connection').lastElementChild!.textContent = 'Verbinde …'
     if (state) toast('Verbindung verloren. Verbinde erneut …')
