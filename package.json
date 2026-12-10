@@ -1,0 +1,34 @@
+{
+  "name": "rooftop-rumble",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --experimental-strip-types server.ts --dev",
+    "build": "tsc && vite build",
+    "preview": "npm start",
+    "test": "node --experimental-strip-types --test tests/game.test.mjs",
+    "start": "node --experimental-strip-types server.ts",
+    "test:browser": "playwright test",
+    "format": "prettier --write src tests server.ts playwright.config.ts index.html vite.config.ts"
+  },
+  "dependencies": {
+    "@fontsource/anton": "^5.3.1",
+    "@fontsource/barlow": "^5.3.1",
+    "@fontsource/barlow-condensed": "^5.3.1",
+    "@types/ws": "^8.18.2",
+    "lucide": "^1.89.0",
+    "three": "^0.184.0",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.60.0",
+    "@types/node": "^25.9.0",
+    "@types/pngjs": "^6.0.5",
+    "@types/three": "^0.184.1",
+    "pngjs": "^7.0.0",
+    "prettier": "^3.10.2",
+    "typescript": "^6.0.3",
+    "vite": "^8.0.13"
+  }
+}

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Rooftop Rumble — Kran 17</title>
+    <meta name="theme-color" content="#071628" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath fill='%23ff6326' d='M10 4h8L8 36H0zm11 0h8L19 36h-8zm11 0h8L30 36h-8z'/%3E%3C/svg%3E"
+    />
+    <link rel="preload" as="image" href="/skyline.png" />
+  </head>
+  <body>
+    <div id="scenery"></div>
+    <div id="world"></div>
+    <main id="home">
+      <div class="title">
+        <div class="eyebrow"><i class="slashes"></i> Online-Partyspiel <span></span> 2–4 Spieler</div>
+        <h1>Rooftop<br /><em>Rumble</em></h1>
+      </div>
+      <nav>
+        <button id="create" class="bar hot"><i data-i="plus"></i>Raum erstellen<i data-i="arrow"></i></button>
+        <button id="join" class="bar"><i data-i="door"></i>Raum beitreten<i data-i="arrow"></i></button>
+        <button id="practice" class="bar soft">
+          <i data-i="bot"></i>Mit Bots trainieren<i data-i="arrow"></i>
+        </button>
+      </nav>
+    </main>
+    <header>
+      <div id="connection"><b></b><span>Verbinde …</span></div>
+      <aside>
+        <button id="sound" class="square" title="Ton ausschalten" aria-label="Ton ausschalten">
+          <i data-i="sound"></i>
+        </button>
+        <button id="settings" class="square" title="Einstellungen" aria-label="Einstellungen">
+          <i data-i="settings"></i>
+        </button>
+        <button id="exit" class="square" title="Raum verlassen" aria-label="Raum verlassen" hidden>
+          <i data-i="exit"></i>
+        </button>
+      </aside>
+    </header>
+    <footer>
+      <button id="help"><i data-i="keyboard"></i>Steuerung</button>
+      <div><i data-i="pin"></i>Kran 17 <i class="slashes"></i></div>
+    </footer>
+    <section id="lobby" class="panel" hidden></section>
+    <section id="hud" hidden>
+      <div class="clock"><span id="round"></span><strong id="time"></strong><span id="alive"></span></div>
+      <div id="scores"></div>
+      <div id="warning"></div>
+      <div id="message"></div>
+      <div id="actions"></div>
+    </section>
+    <dialog id="modal">
+      <button class="close square" aria-label="Schließen"><i data-i="close"></i></button>
+      <div id="content"></div>
+      <p id="error" role="alert"></p>
+    </dialog>
+    <div id="toast" role="status"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

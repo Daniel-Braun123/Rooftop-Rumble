@@ -1,0 +1,254 @@
+import { createServer } from 'node:http'
+import { readFile } from 'node:fs/promises'
+import { resolve, extname, sep } from 'node:path'
+import { randomBytes, randomInt } from 'node:crypto'
+import { networkInterfaces } from 'node:os'
+import { WebSocketServer, WebSocket } from 'ws'
+import { room, player, resetRound, empty, release, tick, names, dt } from './src/game/arena.ts'
+import type { State, Player, Input } from './src/game/arena.ts'
+
+const dev = process.argv.includes('--dev'),
+  port = Number(process.env.PORT || 5188)
+const vite = dev
+  ? await (await import('vite')).createServer({ server: { middlewareMode: true, hmr: false } })
+  : null
+const dir = resolve('dist')
+const types: Record<string, string> = {
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.png': 'image/png',
+  '.html': 'text/html; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.svg': 'image/svg+xml',
+}
+const server = createServer(async (req, res) => {
+  if (vite) return vite.middlewares(req, res)
+  try {
+    const path = new URL(req.url || '/', 'http://localhost').pathname
+    const file = resolve(dir, '.' + (path === '/' ? '/index.html' : path))
+    if (!file.startsWith(dir + sep)) throw Error()
+    const data = await readFile(file)
+    res.writeHead(200, { 'Content-Type': types[extname(file)] || 'application/octet-stream' })
+    res.end(data)
+  } catch {
+    res.writeHead(404)
+    res.end()
+  }
+})
+const sockets = new WebSocketServer({ server, path: '/game', maxPayload: 2048 })
+type Client = { p: Player; key: string; ws: WebSocket | null; last: number; lost: number }
+type Game = { s: State; clients: Client[]; keys: Map<number, Input> }
+const games = new Map<string, Game>()
+const waiting = new WeakSet<WebSocket>()
+const send = (ws: WebSocket | null, data: object) => {
+  if (ws?.readyState === 1) ws.send(JSON.stringify(data))
+}
+function broadcast(g: Game) {
+  const data = JSON.stringify({ state: g.s }, (_, v) =>
+    typeof v === 'number' ? Math.round(v * 1000) / 1000 : v,
+  )
+  for (const { ws } of g.clients) if (ws?.readyState === 1 && ws.bufferedAmount < 50000) ws.send(data)
+}
+function remove(g: Game, c: Client) {
+  const { s } = g
+  release(s, c.p)
+  g.clients = g.clients.filter((a) => a !== c)
+  s.players = s.players.filter((p) => p !== c.p)
+  g.keys.delete(c.p.id)
+  if (!g.clients.length) {
+    games.delete(s.code)
+    return
+  }
+  if (c.p.id === s.host) s.host = (g.clients.find((a) => a.ws) || g.clients[0]).p.id
+  if (s.players.length < 2 && s.phase !== 'lobby') {
+    s.phase = 'lobby'
+    s.round = 0
+    s.players.forEach((p) => {
+      p.ready = false
+      p.score = 0
+    })
+  }
+  broadcast(g)
+}
+const lan = Object.values(networkInterfaces())
+  .flat()
+  .find((n) => n?.family === 'IPv4' && !n.internal && /^(192\.168\.|10\.)/.test(n.address))?.address
+sockets.on('connection', (ws, req) => {
+  if (
+    req.headers.origin &&
+    (!URL.canParse(req.headers.origin) || new URL(req.headers.origin).host !== req.headers.host)
+  ) {
+    ws.close()
+    return
+  }
+  ws.on('pong', () => waiting.delete(ws))
+  let g: Game | undefined, c: Client | undefined
+  const error = (msg: string) => send(ws, { error: msg })
+  const welcome = () => {
+    if (!g || !c) return
+    send(ws, {
+      id: c.p.id,
+      key: c.key,
+      code: g.s.code,
+      lan:
+        req.headers.host?.startsWith('localhost:') || req.headers.host?.startsWith('127.0.0.1:')
+          ? lan
+          : undefined,
+    })
+    broadcast(g)
+  }
+  send(ws, { hello: true })
+  ws.on('error', () => ws.terminate())
+  ws.on('message', (raw) => {
+    let a
+    try {
+      a = JSON.parse(raw.toString())
+    } catch {
+      return
+    }
+    if (!a || typeof a.type !== 'string') return
+    if (!g || !c) {
+      if (!['new', 'join', 'train', 'back'].includes(a.type)) return
+      let game: Game | undefined
+      if (a.type === 'new' || a.type === 'train') {
+        let code = ''
+        do {
+          code = Array.from({ length: 6 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[randomInt(32)]).join('')
+        } while (games.has(code))
+        game = { s: room(code, 0, a.type === 'train'), clients: [], keys: new Map() }
+        games.set(code, game)
+      } else game = games.get(a.code)
+      if (!game) return error('Raum nicht gefunden. Prüfe deinen Code.')
+      const s = game.s
+      if (a.type === 'back') {
+        const old = game.clients.find((b) => b.key === a.key && !b.ws)
+        if (!old) return error('Dein Platz ist nicht mehr reserviert.')
+        old.ws = ws
+        old.p.online = true
+        c = old
+        g = game
+        if (!game.clients.some((v) => v.p.id === s.host && v.ws)) s.host = old.p.id
+        welcome()
+        return
+      }
+      if (s.players.length >= 4 || (s.training && s.players.length)) return error('Dieser Raum ist voll.')
+      const ids = [0, 1, 2, 3].filter((i) => !s.players.some((p) => p.id === i))
+      const id = ids.includes(a.skin) ? a.skin : ids[0]
+      const base =
+        String(a.name || '')
+          .replace(/[^\p{L}\p{N}_ .-]/gu, '')
+          .trim()
+          .slice(0, 14) || names[id]
+      let name = base,
+        i = 2
+      while (s.players.some((p) => p.name === name)) name = base.slice(0, 12) + ' ' + i++
+      const p = player(id, name)
+      if (!s.players.length) s.host = id
+      c = { ws, p, key: randomBytes(24).toString('hex'), last: 0, lost: 0 }
+      g = game
+      g.clients.push(c)
+      s.players.push(p)
+      if (s.training) {
+        for (const other of ids)
+          if (other !== id) s.players.push(player(other, names[other] + ' [Bot]', true))
+        resetRound(s)
+      }
+      welcome()
+      return
+    }
+    const s = g.s,
+      p = c.p
+    if (a.type === 'leave') {
+      remove(g, c)
+      g = undefined
+      c = undefined
+      send(ws, { left: true })
+      return
+    }
+    if (a.type === 'input') {
+      if (s.phase !== 'play') return
+      const x = Number(a.x) || 0,
+        z = Number(a.z) || 0,
+        d = Math.max(1, Math.hypot(x, z))
+      if (!Number.isFinite(d)) return
+      const prev = g.keys.get(p.id) ?? empty()
+      g.keys.set(p.id, {
+        x: x / d,
+        z: z / d,
+        grab: !!a.grab,
+        jump: prev.jump || !!a.jump,
+        push: prev.push || !!a.push,
+      })
+      c.last = performance.now()
+      return
+    }
+    if (a.type === 'ready' && s.phase === 'lobby') p.ready = !p.ready
+    if (
+      a.type === 'start' &&
+      s.phase === 'lobby' &&
+      s.host === p.id &&
+      s.players.length >= 2 &&
+      s.players.every((q) => q.ready && q.online)
+    )
+      resetRound(s)
+    if (a.type === 'again' && s.phase === 'end' && s.host === p.id) {
+      s.round = 0
+      s.players.forEach((q) => {
+        q.ready = q.bot
+        q.score = 0
+      })
+      if (s.training) resetRound(s)
+      else s.phase = 'lobby'
+    }
+    broadcast(g)
+  })
+  ws.on('close', () => {
+    if (!c || !g || c.ws !== ws) return
+    c.ws = null
+    c.p.online = false
+    c.p.ready = false
+    c.lost = performance.now()
+    g.keys.delete(c.p.id)
+    if (g.s.host === c.p.id) g.s.host = g.clients.find((a) => a.ws)?.p.id ?? g.s.host
+    broadcast(g)
+  })
+})
+setInterval(() => {
+  for (const ws of sockets.clients) {
+    if (waiting.has(ws)) {
+      ws.terminate()
+      continue
+    }
+    if (ws.readyState === WebSocket.OPEN) {
+      waiting.add(ws)
+      ws.ping()
+    }
+  }
+}, 5000)
+let prev = performance.now(),
+  bank = 0,
+  frame = 0
+setInterval(() => {
+  const now = performance.now()
+  bank += Math.min(0.25, (now - prev) / 1000)
+  prev = now
+  while (bank >= dt) {
+    bank -= dt
+    frame++
+    for (const g of games.values()) {
+      for (const c of g.clients) {
+        if (!c.ws && now - c.lost > 15000) remove(g, c)
+        if (now - c.last > 300) g.keys.delete(c.p.id)
+      }
+      if (!g.clients.length || g.s.phase === 'lobby' || g.s.phase === 'end') continue
+      const phase = g.s.phase
+      tick(g.s, g.keys)
+      for (const input of g.keys.values()) input.jump = input.push = false
+      if (phase !== g.s.phase) g.keys.clear()
+      if (frame % 3 === 0 || phase !== g.s.phase) broadcast(g)
+    }
+  }
+}, 6)
+server.listen(port, '0.0.0.0', () =>
+  console.log('Rooftop Rumble  http://localhost:' + port + '  LAN http://' + lan + ':' + port),
+)
