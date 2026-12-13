@@ -1,6 +1,8 @@
 import * as T from 'three'
 import { runner } from '../entities/runner'
-import { target, tiles, type State } from './arena'
+import { layout, waves } from './rounds'
+import { rings } from './rings'
+import { target, type State } from './arena'
 import { rooftop } from './roof'
 import { debris } from './effects'
 
@@ -30,7 +32,8 @@ export function createScene() {
   sun.shadow.camera.updateProjectionMatrix()
   sun.shadow.bias = -0.0006
   const roof = rooftop(scene),
-    fx = debris(scene)
+    fx = debris(scene),
+    cues = rings(scene)
   const actors = [0, 1, 2, 3].map((id) => runner(scene, id))
   let zoom = 1,
     shake = 0,
@@ -66,14 +69,14 @@ export function createScene() {
           if (!reduce && p.y === 0 && prev.vy < -4) fx.burst(p.x, 0, p.z, 'land')
         }
         if (!reduce)
-          for (const tile of tiles)
+          for (const tile of layout(s.round))
             if (snapshot.time < tile.at && s.time >= tile.at) fx.burst(tile.x, 0, tile.z, 'slab')
       }
       snapshot = s
       elapsed = 0
     } else if (s.phase === 'play') elapsed = Math.min(0.05, elapsed + delta)
     const t = s.time + elapsed
-    const scale = s.time >= 85 ? 0.44 : s.time >= 75 ? 0.58 : s.time >= 45 ? 0.7 : 1
+    const scale = s.time >= waves[5] ? 0.44 : s.time >= waves[4] ? 0.58 : s.time >= waves[3] ? 0.7 : 1
     const active = s.players.filter((p) => p.alive)
     // Keep jumpers and ledge hangs inside the frame as the roof contracts.
     const extent = active.reduce(
@@ -90,7 +93,8 @@ export function createScene() {
     )
     camera.lookAt(0, 0, 1.22 * zoom)
     camera.updateMatrixWorld()
-    roof(t, delta, reduce, bounce)
+    roof(t, delta, reduce, bounce, s.round)
+    cues(s, t, reduce, reset)
     fx.draw(delta, reset || reduce)
     const me = s.players.find((p) => p.id === id)
     const aim =
@@ -102,7 +106,9 @@ export function createScene() {
       !me.hang &&
       !me.climb &&
       me.y >= 0 &&
-      s.time >= 2
+      !me.dash &&
+      !me.parry &&
+      !me.slam
         ? target(s, me)
         : null
     for (let i = 0; i < actors.length; i++) {
@@ -117,6 +123,7 @@ export function createScene() {
           delta,
           clock,
           s.time,
+          s.round,
           reset,
           bindings,
           reduce,
@@ -149,5 +156,8 @@ export function createScene() {
       shake = 0.8
     },
     renderer,
+    get ragdolls() {
+      return actors.filter((a) => a.doll.active && !a.tag.hidden).length
+    },
   }
 }

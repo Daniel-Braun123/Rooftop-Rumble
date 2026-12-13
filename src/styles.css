@@ -814,3 +814,119 @@ body.playing #world {
     transition: none !important;
   }
 }
+
+#variant,
+#combat,
+#retry {
+  position: absolute;
+  color: #fff;
+  font: 700 15px var(--cond);
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+#variant {
+  top: calc(2.5vh + 51px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: #0b1b2ce8;
+  color: #ffc38d;
+  padding: 4px 16px;
+  border-radius: 0 0 6px 6px;
+}
+#warning {
+  top: max(14%, 98px);
+}
+#combat {
+  right: 2vw;
+  bottom: 2.2vh;
+  display: flex;
+  gap: 6px;
+}
+.ability {
+  min-width: 94px;
+  background: #102333ee;
+  border-radius: 4px;
+  padding: 8px 12px 10px;
+  color: #eef3ed;
+  font-size: 13px;
+  position: relative;
+  overflow: hidden;
+}
+.ability b {
+  display: block;
+  color: #63f1d7;
+  font-size: 15px;
+}
+.ability.spent b {
+  color: #ffac75;
+}
+.ability:after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  background: #54e2c4;
+  height: 3px;
+  width: var(--fill);
+}
+.ability.spent:after {
+  background: #ff803a;
+}
+#retry {
+  pointer-events: auto;
+  bottom: 12%;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--orange);
+  color: #061529;
+  text-shadow: none;
+}
+#message .intro {
+  background: linear-gradient(100deg, #061529eb, #142734eb);
+  padding: 12px 32px 18px;
+  border-bottom: 4px solid var(--orange);
+  transform: skewX(-5deg);
+  font-size: 72px;
+}
+.intro small,
+.intro span {
+  display: block;
+  font: 800 25px var(--cond);
+  color: #ff8b50;
+  letter-spacing: 2px;
+}
+.intro span {
+  font: 600 17px Barlow;
+  color: white;
+  letter-spacing: 0;
+  text-transform: none;
+}
+@media (max-width: 1120px) {
+  #combat {
+    flex-direction: column;
+    bottom: 12vh;
+  }
+  .ability {
+    padding: 6px 10px;
+  }
+  .ability b {
+    font-size: 13px;
+  }
+  #actions {
+    gap: 7px;
+  }
+}
+@media (max-width: 760px) {
+  #actions {
+    font-size: 12px;
+    gap: 4px;
+  }
+  #combat {
+    right: 8px;
+    bottom: 11vh;
+  }
+  .ability {
+    min-width: 72px;
+    font-size: 11px;
+  }
+}

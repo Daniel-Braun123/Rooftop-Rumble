@@ -1,5 +1,7 @@
 import * as T from 'three'
-import { colors, escapeEnd, escapeStart, floor, gravity, throwReady, type Player } from '../game/arena'
+import { colors, escapeEnd, escapeStart, floor, heavyReady, throwReady, type Player } from '../game/arena'
+import { ragdoll } from './ragdoll'
+import { mode } from '../game/rounds'
 import { crew } from './crew'
 
 const clamp = T.MathUtils.clamp
@@ -11,7 +13,9 @@ const stance = [
 ]
 
 export function runner(scene: T.Scene, id: number) {
-  const { root, hips, body, head, limbs } = crew(scene, id),
+  const model = crew(scene, id),
+    doll = ragdoll(model)
+  const { root, hips, body, head, limbs } = model,
     style = stance[id]
   const ring = new T.Mesh(
     new T.RingGeometry(0.64, 0.695, 48),
@@ -61,11 +65,14 @@ export function runner(scene: T.Scene, id: number) {
     delta: number,
     clock: number,
     t: number,
+    round: number,
     instant: boolean,
     bindings: Record<string, string>,
     reduce: boolean,
     rescuing: boolean,
   ) {
+    doll.restore()
+    const gravity = mode(round).gravity
     const reappear = !root.visible || instant
     show(p.alive)
     if (!p.alive) return
@@ -104,13 +111,13 @@ export function runner(scene: T.Scene, id: number) {
       fall = p.y < -0.12 && !catching
     const swing = clamp(1 - p.flash / 0.27, 0, 1)
     const attack =
-      (p.action === 'throw' || p.action === 'push') && p.flash > 0
+      ['power', 'throw', 'combo', 'counter', 'push'].includes(p.action) && p.flash > 0
         ? Math.sin(Math.PI * Math.pow(swing, 0.62))
         : 0
     const reach = p.holding >= 0 ? 1 : 0,
       struggle = p.held >= 0 && !catching ? 1 : 0
     const coil = reach && !rescuing ? Math.min(1, p.grip / throwReady) : 0
-    const releaseTurn = p.action === 'throw' ? 0.74 : 0.34
+    const releaseTurn = p.action === 'power' ? 1.25 : p.action === 'throw' ? 0.74 : 0.34
     const straighten = p.action === 'save' && !airborne && speed < 0.08 ? Math.sin(swing * Math.PI) : 0
     const spring = p.action === 'spring' && p.y > 0,
       tuck = clamp(p.vy / 9, 0, 1)
@@ -216,7 +223,19 @@ export function runner(scene: T.Scene, id: number) {
       l.arm.rotation.z = T.MathUtils.lerp(l.arm.rotation.z, spread, pose)
       l.elbow.rotation.x = T.MathUtils.lerp(l.elbow.rotation.x, fore, 1 - Math.exp(-delta * 15))
     }
-    const beneath = floor(root.position.x, root.position.z, t) && p.y >= -0.06
+    if (p.dash > 0 || p.parry > 0 || p.slam) {
+      const brace = p.parry > 0
+      hips.position.y -= brace ? 0.18 : 0.24
+      body.rotation.x = brace ? 0.23 : p.slam ? 0.83 : 1.02
+      for (const l of limbs) {
+        l.arm.rotation.x = brace ? -1.2 : p.slam ? -2.75 : 0.7
+        l.elbow.rotation.x = brace ? -1.46 : -0.45
+        l.leg.rotation.x = p.slam ? -0.65 : l.side * 0.86 - 0.53
+        l.shin.rotation.x = p.slam ? 1.5 : 0.86
+      }
+    }
+    doll.solve(p, round, t, delta, reappear)
+    const beneath = floor(root.position.x, root.position.z, t, round) && p.y >= -0.06
     ring.visible = beneath && (me || aim)
     ring.rotation.z = Math.PI + yaw
     ring.position.set(root.position.x, 0.057, root.position.z)
@@ -230,7 +249,7 @@ export function runner(scene: T.Scene, id: number) {
       const flight = (p.vy + Math.sqrt(p.vy * p.vy + 2 * gravity * p.y)) / gravity
       const x = p.x + p.vx * flight,
         z = p.z + p.vz * flight
-      landing.visible = floor(x, z, t + flight)
+      landing.visible = floor(x, z, t + flight, round)
       landing.position.set(x, 0.22, z)
       landing.rotation.z = reduce ? 0 : clock * 1.5
     }
@@ -253,9 +272,33 @@ export function runner(scene: T.Scene, id: number) {
       ready = !p.tried && p.grip >= escapeStart && p.grip <= escapeEnd
       if (me) hint = ready ? bindings.jump + ' · Befreien' : p.grip < escapeStart ? 'Bereitmachen' : 'Gepackt'
     } else if (reach) {
-      progress = rescuing ? p.pull / 0.7 : p.grip / throwReady
-      ready = !rescuing && progress >= 1
-      if (me) hint = rescuing ? 'Zurückziehen' : ready ? bindings.push + ' · Wurf' : 'Ausholen'
+      progress = rescuing ? p.pull / 0.7 : p.grip / heavyReady
+      ready = !rescuing && p.grip >= throwReady
+      if (me)
+        hint = rescuing
+          ? 'Zurückziehen'
+          : p.grip >= heavyReady
+            ? bindings.push + ' · Kraftwurf'
+            : ready
+              ? bindings.push + ' · Wurf'
+              : 'Ausholen'
+    } else if (p.parry > 0) {
+      hint = 'Parade'
+      ready = true
+    } else if (p.slam) {
+      hint = 'Aufprall'
+    } else if (p.flash > 0 && ['counter', 'combo', 'power', 'free', 'save', 'slam'].includes(p.action)) {
+      hint = (
+        {
+          counter: 'Konter!',
+          combo: 'Doppelt!',
+          power: 'Kraftwurf!',
+          free: 'Befreit!',
+          save: 'Gerettet!',
+          slam: 'Aufprall!',
+        } as Record<string, string>
+      )[p.action]
+      ready = true
     } else if (aim) hint = bindings.grab + ' · Griff'
     cue.hidden = !hint
     if (cue.textContent !== hint) cue.textContent = hint
@@ -263,5 +306,5 @@ export function runner(scene: T.Scene, id: number) {
     if (progress >= 0) meter.value = clamp(progress, 0, 1)
     tag.classList.toggle('ready', ready)
   }
-  return { show, update, tag }
+  return { show, update, tag, doll }
 }

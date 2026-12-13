@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { tiles } from './arena'
+import { layout, mode, waves } from './rounds'
 import { createSeededRandom } from '../utils/random'
 import { bake, cube, joint, orb, profile, solid } from './solid'
 
@@ -320,7 +320,8 @@ export function rooftop(scene: T.Scene) {
   const pad = new T.Group(),
     fan = new T.Group(),
     wind = new T.Group()
-  const blocks = tiles.map(({ x, z, at }) => {
+  const tiles = layout(1)
+  const blocks = tiles.map(({ x, z }, index) => {
     const group = joint(scene, x, 0, z),
       geo = new T.PlaneGeometry(3.96, 3.96)
     const uv = geo.attributes.uv
@@ -331,20 +332,18 @@ export function rooftop(scene: T.Scene) {
     group.add(surface)
     box(group, '#787e7b', 0, -0.17, 0, 3.98, 0.32, 3.98)
     box(group, navy, 0, -0.43, 0, 3.88, 0.2, 3.88)
-    const edges: { mesh: T.Mesh; at: number }[] = []
+    const edges: { mesh: T.Mesh; index: number }[] = []
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2,
         nx = Math.round(Math.sin(a)),
         nz = Math.round(Math.cos(a))
       const next = tiles.find((q) => q.x === x + nx * 4 && q.z === z + nz * 4)
-      if (!next || next.at < at) {
-        const edge = new T.Mesh(edgeGeo, stripe)
-        edge.rotation.order = 'YXZ'
-        edge.rotation.set(-Math.PI / 2, a, 0, 'YXZ')
-        edge.position.set(nx * 1.86, 0.015, nz * 1.86)
-        group.add(edge)
-        edges.push({ mesh: edge, at: next?.at ?? 0 })
-      }
+      const edge = new T.Mesh(edgeGeo, stripe)
+      edge.rotation.order = 'YXZ'
+      edge.rotation.set(-Math.PI / 2, a, 0, 'YXZ')
+      edge.position.set(nx * 1.86, 0.015, nz * 1.86)
+      group.add(edge)
+      edges.push({ mesh: edge, index: next ? tiles.indexOf(next) : -1 })
       const fascia = joint(group)
       fascia.rotation.y = a
       box(fascia, steel, 0, -1.04, 1.72, 3.64, 0.12, 0.2)
@@ -386,19 +385,22 @@ export function rooftop(scene: T.Scene) {
       airVent(group, fan, wind)
     }
     bake(group)
-    return { group, surface, geo, at, x, z, edges }
+    return { group, surface, geo, index, x, z, edges }
   })
   let lastTime = 0,
     bedKick = 0,
     fanAngle = 0
-  return (time: number, delta: number, reduce: boolean, bounce: boolean) => {
+  return (time: number, delta: number, reduce: boolean, bounce: boolean, round: number) => {
+    const current = layout(round)
+    surfaceMat.color.setHex(mode(round).tint)
     if (time < lastTime) {
       bedKick = 0
       fanAngle = 0
     }
     lastTime = time
     bedKick = bounce ? 1 : Math.max(0, bedKick - delta * 4)
-    for (const { group, surface, geo, at, x, z, edges } of blocks) {
+    for (const { group, surface, geo, index, x, z, edges } of blocks) {
+      const at = current[index].at
       const age = time - at
       group.visible = age < 1.38
       if (!group.visible) continue
@@ -408,14 +410,15 @@ export function rooftop(scene: T.Scene) {
       group.position.y = age > 0 ? -17 * age * age : warn && !reduce ? 0.025 * Math.sin(time * 34) : 0
       group.rotation.z = age > 0 ? age * 0.58 * Math.sign(x || z) : 0
       group.rotation.x = age > 0 ? age * 0.22 * Math.sign(z) : 0
-      for (const edge of edges) edge.mesh.visible = edge.at <= time
+      for (const edge of edges) edge.mesh.visible = edge.index < 0 || current[edge.index].at <= time
     }
     warning.emissive.setRGB(reduce ? 0.08 : 0.11 + 0.06 * Math.sin(time * 6), 0.022, 0)
-    pad.scale.y = time >= 75 ? 0.18 : 1 + (!reduce ? Math.sin(bedKick * Math.PI * 2) * bedKick * 0.36 : 0)
+    pad.scale.y =
+      time >= waves[4] ? 0.18 : 1 + (!reduce ? Math.sin(bedKick * Math.PI * 2) * bedKick * 0.36 : 0)
     const cycle = time % 8
-    if (time < 55) fanAngle += delta * (cycle > 7 ? 14 : cycle < 0.5 && time >= 8 ? 26 : 2.5)
+    if (time < waves[4]) fanAngle += delta * (cycle > 7 ? 14 : cycle < 0.5 && time >= 8 ? 26 : 2.5)
     fan.rotation.y = fanAngle
-    wind.visible = time < 55 && (cycle >= 7 || (time >= 8 && cycle < 0.55))
+    wind.visible = time < waves[4] && (cycle >= 7 || (time >= 8 && cycle < 0.55))
     wind.position.y = reduce ? 0.62 : 0.35 + ((time * 2.7) % 1.2)
   }
 }

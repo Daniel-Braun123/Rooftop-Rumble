@@ -41,9 +41,14 @@ test('Greifen, Werfen und erster Einsturz über zwei Browser', async ({ page: a,
         ),
       ),
     )
+    await a.waitForFunction(() => (window as any).__THREE_GAME_DIAGNOSTICS__.ragdolls > 0, null, {
+      timeout: 2500,
+    })
+    await a.waitForTimeout(170)
+    await a.screenshot({ path: 'artifacts/throw.png' })
     await expect(a.locator('#warning')).toContainText('Einsturz', { timeout: 14000 })
     await a.screenshot({ path: 'artifacts/warning.png' })
-    await a.waitForFunction(() => (window as any).__THREE_GAME_DIAGNOSTICS__.state.time > 16.5)
+    await a.waitForFunction(() => (window as any).__THREE_GAME_DIAGNOSTICS__.state.time > 13.5)
     await a.screenshot({ path: 'artifacts/collapse.png' })
     await a.click('#exit')
     await a.click('#leave')
@@ -88,4 +93,31 @@ test('Eigene Sprungtaste am Helm und Hochziehen mit reduzierter Bewegung', async
   } finally {
     await guest.close()
   }
+})
+
+test('Ausweichen, Aufprall und Parade mit den Standardtasten', async ({ page }) => {
+  await page.goto('/')
+  await page.click('#practice')
+  await page.waitForFunction(() => (window as any).__THREE_GAME_DIAGNOSTICS__.state?.phase === 'play')
+  await page.keyboard.down('d')
+  await page.keyboard.press('Shift')
+  await page.waitForFunction(
+    () => (window as any).__THREE_GAME_DIAGNOSTICS__.state.players[0].action === 'dash',
+  )
+  await page.keyboard.up('d')
+  await expect(page.locator('#combat .spent')).toHaveCount(1)
+  await page.waitForFunction(() => (window as any).__THREE_GAME_DIAGNOSTICS__.state.players[0].dash === 0)
+  await page.keyboard.press('Space')
+  await page.waitForFunction(() => (window as any).__THREE_GAME_DIAGNOSTICS__.state.players[0].y > 0.55)
+  await page.keyboard.press('f')
+  await page.waitForFunction(
+    () => (window as any).__THREE_GAME_DIAGNOSTICS__.state.players[0].action === 'slam',
+  )
+  await expect(page.locator('#combat .spent')).toHaveCount(2)
+  await page.waitForFunction(() => (window as any).__THREE_GAME_DIAGNOSTICS__.state.players[0].dodgeCD === 0)
+  await page.keyboard.press('Shift')
+  await page.waitForFunction(
+    () => (window as any).__THREE_GAME_DIAGNOSTICS__.state.players[0].action === 'brace',
+  )
+  await expect(page.locator('#combat .spent').first()).toContainText('Abwehr')
 })

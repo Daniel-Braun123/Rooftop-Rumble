@@ -179,6 +179,12 @@ sockets.on('connection', (ws, req) => {
       send(ws, { left: true })
       return
     }
+    if (a.type === 'retry' && s.training && s.phase === 'play' && !p.alive) {
+      resetRound(s)
+      g.keys.clear()
+      broadcast(g)
+      return
+    }
     if (a.type === 'input') {
       if (s.phase !== 'play') return
       const x = Number(a.x) || 0,
@@ -190,6 +196,7 @@ sockets.on('connection', (ws, req) => {
         x: x / d,
         z: z / d,
         grab: !!a.grab,
+        dodge: prev.dodge || !!a.dodge,
         jump: prev.jump || !!a.jump,
         push: prev.push || !!a.push,
         grabbedAtPush: !!(a.push && a.grab) || prev.grabbedAtPush === true,
@@ -260,7 +267,7 @@ setInterval(() => {
       const phase = g.s.phase
       tick(g.s, g.keys)
       for (const input of g.keys.values())
-        input.jump = input.push = input.grabbedAtPush = input.grabbedAtJump = false
+        input.dodge = input.jump = input.push = input.grabbedAtPush = input.grabbedAtJump = false
       if (phase !== g.s.phase) g.keys.clear()
       if (frame % 3 === 0 || phase !== g.s.phase) broadcast(g)
     }

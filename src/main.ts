@@ -16,7 +16,21 @@ import {
   Check,
   RotateCcw,
 } from 'lucide'
-import { colors, names, waves, escapeStart, escapeEnd, throwReady, empty, type State } from './game/arena.ts'
+import { mode, duration, pulseAt } from './game/rounds'
+import {
+  colors,
+  names,
+  waves,
+  heavyReady,
+  dashCooldown,
+  slamCooldown,
+  target,
+  escapeStart,
+  escapeEnd,
+  throwReady,
+  empty,
+  type State,
+} from './game/arena.ts'
 import { createScene } from './game/scene'
 import { createSeededRandom } from './utils/random'
 
@@ -79,6 +93,22 @@ function tone(from: number, to: number, duration: number, type: OscillatorType, 
 }
 function actionSound(action: string) {
   switch (action) {
+    case 'dash':
+      noise(0.16, 3800, 0.25)
+      break
+    case 'dive':
+      noise(0.12, 750, 0.28)
+      break
+    case 'counter':
+    case 'brace':
+      noise(0.11, 4800, 0.34)
+      break
+    case 'power':
+    case 'combo':
+    case 'slam':
+      noise(0.26, 410, 0.84)
+      noise(0.09, 2050, 0.28)
+      break
     case 'spring':
       tone(155, 590, 0.21, 'sine', 0.13)
       break
@@ -163,6 +193,7 @@ const defaults: Record<string, string> = {
   jump: 'Space',
   grab: 'KeyE',
   push: 'KeyF',
+  dodge: 'ShiftLeft',
 }
 const labels: Record<string, string> = {
   up: 'Vor',
@@ -171,10 +202,16 @@ const labels: Record<string, string> = {
   right: 'Rechts',
   jump: 'Springen / Befreien',
   grab: 'Greifen / Festhalten',
-  push: 'Schubsen / Werfen',
+  push: 'Schubsen / Werfen / Aufprall',
+  dodge: 'Ausweichen / Parade',
 }
-let bindings: Record<string, string> = JSON.parse(pref.keys || 'null') || { ...defaults }
-const key = (k: string) => bindings[k].replace(/^Key/, '').replace('Space', 'Leertaste')
+let bindings: Record<string, string> = { ...defaults, ...JSON.parse(pref.keys || '{}') }
+const key = (k: string) =>
+  bindings[k]
+    .replace(/^Key/, '')
+    .replace('Space', 'Leertaste')
+    .replace('ShiftLeft', 'Shift')
+    .replace('ShiftRight', 'R-Shift')
 function settings() {
   open(
     'Einstellungen',
@@ -221,11 +258,13 @@ $('help').onclick = () =>
         [['up', 'left', 'down', 'right'].map(key).join(' '), 'Laufen und zielen'],
         [key('jump'), 'Springen oder hochziehen'],
         [key('grab'), 'Halten zum Greifen oder Klettern'],
-        [key('push'), 'Schubsen oder nach 0,6 s werfen'],
+        [key('push'), 'Schubsen, im Sprung auf den Boden stampfen'],
+        [key('grab') + ' + ' + key('push'), 'Werfen ab 0,6 s, Kraftwurf ab 1,04 s'],
+        [key('dodge'), 'Im Stand parieren, in Bewegung ausweichen'],
       ]
         .map(([k, t]) => '<div class="row"><kbd>' + k + '</kbd><span>' + t + '</span></div>')
         .join('') +
-      '<p>Gepackt? Drücke beim Hinweis „Befreien“ einmal ' +
+      '<p>Triff dieselbe Person innerhalb von 1,48 s zweimal, um sie weiter wegzustoßen. Ein geworfener Spieler kann andere mitreißen.</p><p>Gepackt? Drücke beim Hinweis „Befreien“ einmal ' +
       key('jump') +
       '. Halte im Fall ' +
       key('grab') +
@@ -239,6 +278,7 @@ let skin = Number(pref.skin || 0),
   state: State | undefined,
   view: ReturnType<typeof createScene> | undefined
 
+$('retry').onclick = () => send({ type: 'retry' })
 const send = (data: object) => {
   if (ws.readyState === 1) ws.send(JSON.stringify(data))
 }
@@ -473,7 +513,7 @@ function update(s: State) {
   for (const p of s.players) {
     const prev = old?.players.find((a) => a.id === p.id)
     if (prev && p.flash > 0 && (p.flash > prev.flash || p.action !== prev.action)) {
-      const hit = ['hit', 'throw', 'out'].includes(p.action)
+      const hit = ['hit', 'power', 'counter', 'slam', 'throw', 'out'].includes(p.action)
       if (hit && p.id === id) view.impact()
       actionSound(p.action)
     }
@@ -487,7 +527,27 @@ function update(s: State) {
   const me = s.players.find((p) => p.id === id)!
   $('round').textContent = 'Runde ' + s.round
   $('alive').textContent = s.players.filter((p) => p.alive).length + ' aktiv'
-  const seconds = Math.max(0, Math.ceil(90 - s.time))
+  const seconds = Math.max(0, Math.ceil(duration - s.time))
+  const variant = mode(s.round)
+  $('variant').textContent = variant.title
+  $('retry').hidden = !(s.training && !me.alive && s.phase === 'play')
+  const combat = $('combat')
+  combat.hidden = !me.alive || s.phase !== 'play'
+  const ability = (name: string, remaining: number, total: number) =>
+    '<div class="ability' +
+    (remaining > 0 ? ' spent' : '') +
+    '" style="--fill:' +
+    100 * (1 - remaining / total) +
+    '%">' +
+    name +
+    '<b>' +
+    (remaining > 0 ? remaining.toFixed(1) + ' s' : 'Bereit') +
+    '</b></div>'
+  const bars = ability('Abwehr', me.dodgeCD, dashCooldown) + ability('Aufprall', me.slamCD, slamCooldown)
+  if (combat.dataset.bars !== bars) {
+    combat.innerHTML = bars
+    combat.dataset.bars = bars
+  }
   $('time').textContent = '0' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
   const scores = s.players
     .map(
@@ -507,7 +567,13 @@ function update(s: State) {
     .join('')
   if ($('scores').innerHTML !== scores) $('scores').innerHTML = scores
   const next = waves.find((t) => t > s.time) ?? Infinity
-  const warning = next - s.time <= 2 ? 'Einsturz in ' + Math.ceil(next - s.time) + ' s' : ''
+  const pulse = pulseAt(s.round, s.time)
+  const warning =
+    pulse && pulse.age < 0
+      ? 'Druckwelle · Springen!'
+      : next - s.time <= 2
+        ? 'Einsturz in ' + Math.ceil(next - s.time) + ' s'
+        : ''
   if (warning && warning !== $('warning').textContent) tone(580, 450, 0.12, 'triangle', 0.11)
   $('warning').textContent = s.phase === 'play' ? warning : ''
   const keysText = (...ks: string[]) => '<kbd>' + ks.map(key).join(' ') + '</kbd>'
@@ -519,7 +585,19 @@ function update(s: State) {
     keysText('grab') +
     ' Greifen ' +
     keysText('push') +
-    ' Schubsen'
+    ' Schubsen ' +
+    keysText('dodge') +
+    ' Abwehr'
+  if (me.y > 0.32 && me.slamCD <= 0 && me.stun <= 0 && me.cd <= 0)
+    hint = keysText('push') + ' Aufprall · Gegner im Umkreis wegstoßen'
+  else if (me.stun > 0 && me.impact === 'clash') hint = 'Gleichzeitig geschubst!'
+  else if (me.stun > 0) hint = keysText('grab') + ' Zum Festhalten gedrückt halten'
+  else if (me.parry > 0) hint = 'Parade aktiv'
+  else if (me.follow > 0 && me.cd <= 0 && me.y >= 0)
+    hint =
+      target(s, me, 1.92)?.id === me.comboTarget
+        ? keysText('push') + ' Jetzt Kombo treffen!'
+        : 'Für die Kombo nachsetzen!'
   if (!me.alive) hint = 'Ausgeschieden · Du steigst in der nächsten Runde wieder ein'
   else if (me.hang > 0) hint = keysText('jump') + ' Hochziehen!'
   else if (me.held >= 0)
@@ -533,12 +611,22 @@ function update(s: State) {
   else if (me.holding >= 0)
     hint = s.players.some((q) => q.id === me.holding && q.hang > 0)
       ? 'Rückwärts gehen zum Retten'
-      : me.grip >= throwReady
-        ? keysText('push') + ' Werfen!'
-        : 'Halten …'
+      : me.grip >= heavyReady
+        ? keysText('push') + ' Kraftwurf!'
+        : me.grip >= throwReady
+          ? keysText('push') + ' Werfen! ' + keysText('grab') + ' für Kraftwurf halten'
+          : 'Halten …'
   if ($('actions').innerHTML !== hint) $('actions').innerHTML = hint
   const message = $('message')
-  if (s.phase === 'count') message.textContent = String(Math.max(1, Math.ceil(s.wait)))
+  if (s.phase === 'count')
+    message.innerHTML =
+      '<div class="intro"><small>' +
+      variant.title +
+      '</small>' +
+      Math.max(1, Math.ceil(s.wait)) +
+      '<span>' +
+      variant.hint +
+      '</span></div>'
   else if (s.phase === 'play') message.textContent = ''
   else {
     const win = s.players.find((p) => p.id === s.winner)
@@ -570,6 +658,11 @@ function input(edge = '') {
     grab: !!held('grab'),
     jump: edge === bindings.jump,
     push: edge === bindings.push,
+    dodge:
+      edge === bindings.dodge ||
+      (bindings.dodge === 'ShiftLeft' &&
+        edge === 'ShiftRight' &&
+        !Object.values(bindings).includes('ShiftRight')),
   })
 }
 window.addEventListener('keydown', (e) => {
@@ -589,7 +682,12 @@ window.addEventListener('keydown', (e) => {
     $('exit').click()
     return
   }
-  if (!state || !Object.values(bindings).includes(e.code) || !['play', 'count'].includes(state.phase)) return
+  if (
+    !state ||
+    (!Object.values(bindings).includes(e.code) && e.code !== 'ShiftRight') ||
+    !['play', 'count'].includes(state.phase)
+  )
+    return
   e.preventDefault()
   if (!e.repeat) {
     keys.add(e.code)
@@ -621,5 +719,5 @@ function animate(now: number) {
 }
 requestAnimationFrame(animate)
 Object.defineProperty(window, '__THREE_GAME_DIAGNOSTICS__', {
-  get: () => ({ state, id, render: view?.renderer.info.render }),
+  get: () => ({ state, id, render: view?.renderer.info.render, ragdolls: view?.ragdolls }),
 })
