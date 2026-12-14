@@ -186,7 +186,7 @@ export function jacketMaterial(id: number, main: string, light: string, shade: s
   return paintedSurface(b, 0.9, 0.03)
 }
 
-export function helmetMaterial(accent: string) {
+export function helmetMaterial(id: number, accent: string) {
   const b = clothCanvas(),
     dark = '#121c29'
   b.fillStyle = '#263442'
@@ -199,6 +199,27 @@ export function helmetMaterial(accent: string) {
       [x + s * 82, 135],
       [x + s * 57, 146],
     ])
+  }
+  // Carry the sleeve markings over the crown, visible from the roof camera.
+  for (const shift of id === 1 ? [-33, 33] : [0]) {
+    const width = id === 1 ? 19 : 32
+    const lean = id === 0 ? 44 : id === 3 ? -34 : 0
+    const x = 256 + shift
+    panel(b, accent, [
+      [x - width + lean, 0],
+      [x + width + lean, 0],
+      [x + width * 0.75, 96],
+      [x, 116],
+      [x - width * 0.75, 96],
+    ])
+    for (const back of [0, 512]) {
+      panel(b, accent, [
+        [back + shift - width - lean, 0],
+        [back + shift + width - lean, 0],
+        [back + shift + width * 0.7, 136],
+        [back + shift - width * 0.7, 136],
+      ])
+    }
   }
   panel(b, dark, [
     [132, 137],
@@ -213,8 +234,8 @@ export function helmetMaterial(accent: string) {
     [155, 207],
   ])
   const visor = b.createLinearGradient(0, 126, 0, 227)
-  visor.addColorStop(0, '#526776')
-  visor.addColorStop(0.24, '#345268')
+  visor.addColorStop(0, '#9cc4d5')
+  visor.addColorStop(0.24, '#47708a')
   visor.addColorStop(0.48, '#192d40')
   visor.addColorStop(1, '#0c1826')
   b.fillStyle = visor
@@ -225,7 +246,7 @@ export function helmetMaterial(accent: string) {
   b.quadraticCurveTo(256, 252, 159, 201)
   b.closePath()
   b.fill()
-  stitch(b, '#a8c7c78c', 2.5, [
+  stitch(b, '#d6f9f2d9', 7, [
     [162, 140],
     [197, 132],
     [230, 130],
@@ -244,11 +265,9 @@ export function helmetMaterial(accent: string) {
         [x + s * 13, 265 + i * 2],
       ])
     }
-  for (const x of [3, 495]) {
-    b.fillStyle = accent
-    b.fillRect(x, 182, 14, 9)
-  }
-  return paintedSurface(b, 0.33, 0.32)
+  b.fillStyle = accent
+  for (const x of [0, 466]) b.fillRect(x, 182, 46, 22)
+  return paintedSurface(b, 0.39, 0.18)
 }
 
 export function sleeveMaterial(id: number, base: string, stripe: string) {

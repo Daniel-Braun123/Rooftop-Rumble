@@ -1,3 +1,4 @@
+import { decode } from './game/wire'
 import './styles.css'
 import {
   createElement,
@@ -16,11 +17,11 @@ import {
   Check,
   RotateCcw,
 } from 'lucide'
-import { mode, duration, pulseAt } from './game/rounds'
+import { collapseWarning, collapseTimes, isGrounded, mode, duration, pulseAt } from './game/rounds'
+import { mapIds, newMaps } from './game/maps'
 import {
   colors,
   names,
-  waves,
   heavyReady,
   dashCooldown,
   slamCooldown,
@@ -32,7 +33,7 @@ import {
   type State,
 } from './game/arena.ts'
 import { createScene } from './game/scene'
-import { createSeededRandom } from './utils/random'
+import { soundtrack, warningSound, audioSettings, actionSound, noise, audioTransition } from './game/audio'
 
 const $ = (id: string) => document.getElementById(id)!
 const icons: Record<string, typeof Plus> = {
@@ -57,98 +58,9 @@ function icon(name: string) {
 document.querySelectorAll<HTMLElement>('[data-i]').forEach((i) => (i.outerHTML = icon(i.dataset.i!)))
 const modal = $('modal') as HTMLDialogElement
 const pref = localStorage
+let quality = pref.quality || 'high'
 let quiet = pref.quiet === '1',
   reduce = pref.reduce ? pref.reduce === '1' : matchMedia('(prefers-reduced-motion:reduce)').matches
-let audio: AudioContext | undefined
-const rand = createSeededRandom(44)
-function noise(length = 0.07, frequency = 950, vol = 0.18) {
-  if (quiet || !audio || audio.state !== 'running') return
-  const b = audio.createBuffer(1, Math.floor(audio.sampleRate * length), audio.sampleRate),
-    v = b.getChannelData(0)
-  for (let i = 0; i < v.length; i++) v[i] = (rand() * 2 - 1) * (1 - i / v.length) ** 2
-  const src = audio.createBufferSource(),
-    filter = audio.createBiquadFilter(),
-    gain = audio.createGain()
-  filter.type = 'lowpass'
-  filter.frequency.value = frequency
-  gain.gain.value = vol
-  src.buffer = b
-  src.connect(filter).connect(gain).connect(audio.destination)
-  src.start()
-}
-function tone(from: number, to: number, duration: number, type: OscillatorType, volume: number) {
-  if (quiet || audio?.state !== 'running') return
-  const osc = audio.createOscillator(),
-    gain = audio.createGain(),
-    now = audio.currentTime
-  osc.type = type
-  osc.frequency.setValueAtTime(from, now)
-  osc.frequency.exponentialRampToValueAtTime(to, now + duration)
-  gain.gain.setValueAtTime(0.001, now)
-  gain.gain.exponentialRampToValueAtTime(volume, now + 0.008)
-  gain.gain.exponentialRampToValueAtTime(0.001, now + duration)
-  osc.connect(gain).connect(audio.destination)
-  osc.start(now)
-  osc.stop(now + duration)
-}
-function actionSound(action: string) {
-  switch (action) {
-    case 'dash':
-      noise(0.16, 3800, 0.25)
-      break
-    case 'dive':
-      noise(0.12, 750, 0.28)
-      break
-    case 'counter':
-    case 'brace':
-      noise(0.11, 4800, 0.34)
-      break
-    case 'power':
-    case 'combo':
-    case 'slam':
-      noise(0.26, 410, 0.84)
-      noise(0.09, 2050, 0.28)
-      break
-    case 'spring':
-      tone(155, 590, 0.21, 'sine', 0.13)
-      break
-    case 'vent':
-      noise(0.35, 1850, 0.29)
-      break
-    case 'grab':
-    case 'catch':
-      tone(990, 370, 0.07, 'triangle', 0.11)
-      noise(0.04, 3800, 0.24)
-      break
-    case 'save':
-    case 'free':
-      tone(350, 620, 0.13, 'triangle', 0.09)
-      break
-    case 'hit':
-      tone(142, 51, 0.13, 'sine', 0.22)
-      noise(0.095, 820, 0.56)
-      break
-    case 'throw':
-      noise(0.18, 1320, 0.31)
-      break
-    case 'out':
-      tone(270, 78, 0.28, 'triangle', 0.1)
-      break
-    default:
-      noise(0.07, 1450, 0.2)
-  }
-}
-document.addEventListener(
-  'click',
-  (e) => {
-    if (!quiet) {
-      audio ??= new AudioContext()
-      if (audio.state === 'suspended') void audio.resume()
-    }
-    if ((e.target as Element).closest('button')) noise(0.045, 2700)
-  },
-  true,
-)
 function soundIcon() {
   const text = quiet ? 'Ton einschalten' : 'Ton ausschalten'
   $('sound').innerHTML = icon(quiet ? 'mute' : 'sound')
@@ -158,6 +70,7 @@ function soundIcon() {
 soundIcon()
 $('sound').onclick = () => {
   quiet = !quiet
+  audioSettings(quiet)
   pref.quiet = quiet ? '1' : '0'
   soundIcon()
 }
@@ -171,6 +84,7 @@ const keys = new Set<string>()
 let listening = ''
 function open(title: string, body: string) {
   keys.clear()
+  input()
   $('content').innerHTML = '<h2>' + title + '</h2>' + body
   $('error').textContent = ''
   if (!modal.open) modal.showModal()
@@ -178,6 +92,10 @@ function open(title: string, body: string) {
 modal.querySelector('button')!.onclick = () => modal.close()
 modal.onclose = () => {
   listening = ''
+  if (!state) {
+    skin = Number(pref.skin || 0)
+    $('outfit').textContent = names[skin] + ' · Outfit'
+  }
 }
 modal.onclick = (e) => {
   if (e.target === modal) {
@@ -206,16 +124,35 @@ const labels: Record<string, string> = {
   dodge: 'Ausweichen / Parade',
 }
 let bindings: Record<string, string> = { ...defaults, ...JSON.parse(pref.keys || '{}') }
+const arrows: Record<string, string> = {
+  up: 'ArrowUp',
+  left: 'ArrowLeft',
+  down: 'ArrowDown',
+  right: 'ArrowRight',
+}
+const arrowSymbols: Record<string, string> = { ArrowUp: '↑', ArrowLeft: '←', ArrowDown: '↓', ArrowRight: '→' }
+// Explicit bindings take priority over the extra movement keys.
+const availableArrow = (direction: string) =>
+  Object.values(bindings).includes(arrows[direction]) ? undefined : arrows[direction]
 const key = (k: string) =>
+  arrowSymbols[bindings[k]] ??
   bindings[k]
     .replace(/^Key/, '')
     .replace('Space', 'Leertaste')
     .replace('ShiftLeft', 'Shift')
     .replace('ShiftRight', 'R-Shift')
+function movementKeys() {
+  const directions = Object.keys(arrows)
+  const extra = directions
+    .map(availableArrow)
+    .map((code) => (code ? arrowSymbols[code] : ''))
+    .join('')
+  return directions.map(key).join(' ') + (extra ? ' / ' + extra : '')
+}
 function settings() {
   open(
     'Einstellungen',
-    '<div class="row"><span>Bewegung reduzieren</span><input aria-label="Bewegung reduzieren" type="checkbox" id="reduce" ' +
+    '<label class="row">Grafik<select id="quality"><option value="high">Hoch</option><option value="low">Sparsam</option></select></label><label class="row">Lautstärke<input id="volume" type="range" min="0" max="100"></label><label class="row">Trainingshinweise<input id="tips" type="checkbox"></label><div class="row"><span>Bewegung reduzieren</span><input aria-label="Bewegung reduzieren" type="checkbox" id="reduce" ' +
       (reduce ? 'checked' : '') +
       '></div><label>Tasten ändern</label>' +
       Object.keys(bindings)
@@ -232,6 +169,22 @@ function settings() {
         .join('') +
       '<br><button id="reset" class="plain">Zurücksetzen</button>',
   )
+  const profile = $('quality') as HTMLSelectElement,
+    volume = $('volume') as HTMLInputElement,
+    tips = $('tips') as HTMLInputElement
+  profile.value = quality
+  profile.onchange = () => {
+    quality = pref.quality = profile.value
+    view?.quality(quality)
+  }
+  volume.value = pref.volume ?? '70'
+  volume.oninput = () => {
+    pref.volume = volume.value
+    audioSettings(quiet)
+    noise(0.07, 800)
+  }
+  tips.checked = pref.tips !== '0'
+  tips.onchange = () => (pref.tips = tips.checked ? '1' : '0')
   $('reduce').onchange = (e) => {
     reduce = (e.target as HTMLInputElement).checked
     pref.reduce = reduce ? '1' : '0'
@@ -250,12 +203,13 @@ function settings() {
   }
 }
 $('settings').onclick = settings
-$('help').onclick = () =>
+$('help').onclick = () => {
+  pref.tips = '1'
   open(
     'Steuerung',
     '<p>Bleib als Letzter auf dem Dach. Wer zuerst drei Runden gewinnt, holt den Sieg.</p>' +
       [
-        [['up', 'left', 'down', 'right'].map(key).join(' '), 'Laufen und zielen'],
+        [movementKeys(), 'Laufen und zielen'],
         [key('jump'), 'Springen oder hochziehen'],
         [key('grab'), 'Halten zum Greifen oder Klettern'],
         [key('push'), 'Schubsen, im Sprung auf den Boden stampfen'],
@@ -270,6 +224,7 @@ $('help').onclick = () =>
       key('grab') +
       ', um dich an der Kante festzuklammern. Greif einen hängenden Spieler und geh rückwärts, um ihn zu retten.</p><p>Die schraffierten Platten fallen nach zwei Sekunden. Links federt das Sprungtuch, rechts hebt dich die Lüftung an.</p>',
   )
+}
 let skin = Number(pref.skin || 0),
   pending = '',
   id = -1,
@@ -278,13 +233,42 @@ let skin = Number(pref.skin || 0),
   state: State | undefined,
   view: ReturnType<typeof createScene> | undefined
 
+const map = $('map') as HTMLSelectElement,
+  level = $('level') as HTMLSelectElement
+for (const key of mapIds)
+  map.add(new Option(key === 'baustellendach' ? 'Baustellendach' : newMaps[key].title, key))
+$('repeat').onclick = () => send({ type: 'retry', same: true })
 $('retry').onclick = () => send({ type: 'retry' })
 const send = (data: object) => {
-  if (ws.readyState === 1) ws.send(JSON.stringify(data))
+  if (ws?.readyState === 1) ws.send(JSON.stringify(data))
 }
+function rotateControls() {
+  return '<div class="rotate"><button type="button" class="chip" data-spin="-1" aria-label="Nach links drehen">↶</button> Ansicht drehen · ← → <button type="button" class="chip" data-spin="1" aria-label="Nach rechts drehen">↷</button></div>'
+}
+document.addEventListener('click', (e) => {
+  const button = (e.target as Element).closest<HTMLElement>('[data-spin]')
+  if (button) view?.turn(Number(button.dataset.spin) * 0.6)
+})
+let drag: number | undefined
+window.addEventListener('pointerdown', (e) => {
+  if (
+    e.clientX > innerWidth * 0.48 &&
+    (!state || state.phase === 'lobby') &&
+    (e.target === modal || e.target instanceof HTMLCanvasElement)
+  )
+    drag = e.clientX
+})
+window.addEventListener('pointermove', (e) => {
+  if (drag !== undefined) {
+    view?.turn((e.clientX - drag) * 0.011)
+    drag = e.clientX
+  }
+})
+for (const event of ['pointerup', 'pointercancel', 'blur'])
+  window.addEventListener(event, () => (drag = undefined))
 function setup(mode: string, code = '') {
   open(
-    mode === 'new' ? 'Raum erstellen' : 'Raum beitreten',
+    mode === 'outfit' ? 'Outfit wählen' : mode === 'new' ? 'Raum erstellen' : 'Raum beitreten',
     '<form id="setup">' +
       (mode === 'join'
         ? '<label for="code">Raumcode</label><input id="code" maxlength="6" required pattern="[a-zA-Z0-9]{6}" placeholder="ABC123" autocomplete="off">'
@@ -309,8 +293,9 @@ function setup(mode: string, code = '') {
         )
         .join('') +
       '</div>' +
+      rotateControls() +
       '<button class="bar hot">' +
-      (mode === 'new' ? 'Lobby öffnen' : 'Beitreten') +
+      (mode === 'outfit' ? 'Übernehmen' : mode === 'new' ? 'Lobby öffnen' : 'Beitreten') +
       icon('arrow') +
       '</button></form>',
   )
@@ -331,19 +316,31 @@ function setup(mode: string, code = '') {
     e.preventDefault()
     pref.nick = username.value.trim()
     pref.skin = String(skin)
+    $('outfit').textContent = names[skin] + ' · Outfit'
+    if (mode === 'outfit') {
+      modal.close()
+      return
+    }
     if (ws.readyState !== 1) {
       $('error').textContent = 'Server nicht verbunden.'
       return
     }
     send({ type: mode, code: ($('code') as HTMLInputElement)?.value.toUpperCase(), name: pref.nick, skin })
   }
+  if (mode === 'join') {
+    const codeField = $('code') as HTMLInputElement
+    codeField.oninput = () => send({ type: 'seats', code: codeField.value.toUpperCase() })
+    if (code) send({ type: 'seats', code: code.toUpperCase() })
+  }
   if (mode === 'join' && !code) $('code').focus()
   else username.focus()
 }
+$('outfit').textContent = names[skin] + ' · Outfit'
+$('outfit').onclick = () => setup('outfit')
 $('create').onclick = () => setup('new')
 $('join').onclick = () => setup('join')
 $('practice').onclick = () => {
-  if (ws.readyState === 1) send({ type: 'train', name: pref.nick, skin })
+  if (ws.readyState === 1) send({ type: 'train', name: pref.nick, skin, map: map.value, level: level.value })
   else toast('Server nicht verbunden.')
 }
 $('exit').onclick = () => {
@@ -364,7 +361,7 @@ function home() {
   modal.close()
   $('home').hidden = false
   $('hud').hidden = $('lobby').hidden = $('exit').hidden = true
-  document.body.classList.remove('playing')
+  document.body.classList.remove('playing', 'ended')
   history.replaceState(null, '', location.pathname)
 }
 function connect() {
@@ -376,12 +373,26 @@ function connect() {
     }
     $('connection').classList.remove('online')
     $('connection').lastElementChild!.textContent = 'Verbinde …'
+    if (state) keys.clear()
+    view?.clearIntent()
     if (state) toast('Verbindung verloren. Verbinde erneut …')
+    else if (event.code !== 4001)
+      toast('Server nicht erreichbar. Starte Spielen.cmd. Wir verbinden dich automatisch.')
     setTimeout(connect, 900)
   }
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data)
+    if (msg.seats && modal.open && ($('code') as HTMLInputElement)?.value.toUpperCase() === msg.code) {
+      for (const b of document.querySelectorAll<HTMLButtonElement>('[data-skin]')) {
+        b.disabled = msg.seats.includes(Number(b.dataset.skin))
+        b.title = b.disabled ? 'Belegt' : ''
+      }
+      if (msg.seats.includes(skin))
+        document.querySelector<HTMLButtonElement>('[data-skin]:not(:disabled)')?.click()
+    }
     if (msg.hello) {
+      if (modal.open && $('code'))
+        send({ type: 'seats', code: ($('code') as HTMLInputElement).value.toUpperCase() })
       $('connection').classList.add('online')
       $('connection').lastElementChild!.textContent = 'Server online'
       if (sessionStorage.session) {
@@ -407,7 +418,7 @@ function connect() {
       modal.close()
       $('toast').textContent = ''
     }
-    if (msg.state && id >= 0) update(msg.state)
+    if (!frozen && msg.state && id >= 0) update(decode(msg.state))
   }
 }
 connect()
@@ -446,8 +457,9 @@ function lobby(s: State) {
           colors[p.id] +
           '"></div><span>' +
           p.name +
+          (p.name === names[p.id] ? '' : ' · ' + names[p.id]) +
           (p.id === id ? ' (Du)' : '') +
-          (p.id === s.host ? ' <b>Host</b>' : '') +
+          (p.id === s.host ? ' <b>Leitung</b>' : '') +
           '</span><b class="' +
           (p.ready ? 'yes' : '') +
           '">' +
@@ -456,6 +468,7 @@ function lobby(s: State) {
       )
       .join('') +
     '<div class="row seat"><b>Freier Platz</b></div>'.repeat(4 - s.players.length) +
+    rotateControls() +
     '<button class="bar hot" id="ready">' +
     (all && host ? 'Partie starten' : me.ready ? 'Bereitschaft zurücknehmen' : 'Bereit') +
     icon(all && host ? 'arrow' : 'check') +
@@ -486,41 +499,39 @@ function lobby(s: State) {
 function update(s: State) {
   const old = state
   state = s
+  audioTransition(s, old)
   const game = s.phase !== 'lobby'
   $('exit').hidden = false
   $('lobby').hidden = game
   $('home').hidden = true
   $('hud').hidden = !game
   document.body.classList.toggle('playing', game)
+  document.body.classList.toggle('ended', s.phase === 'end')
   if (!game) {
     lobby(s)
     return
   }
-  if (!view) {
-    try {
-      view = createScene()
-    } catch (err) {
-      console.error(err)
-      toast('WebGL 2 fehlt. Bitte Hardwarebeschleunigung im Browser aktivieren.')
-      return
-    }
-  }
+  if (!view) return
+  if (s.phase === 'play' && old?.phase === 'count') document.getElementById('ready')?.blur()
   if (s.phase !== old?.phase) {
     noise(0.32, 520, 0.5)
-    if (s.phase !== 'play') keys.clear()
-    else input()
+    if (s.phase !== 'play') {
+      keys.clear()
+      view.clearIntent()
+    } else input()
   }
   for (const p of s.players) {
     const prev = old?.players.find((a) => a.id === p.id)
     if (prev && p.flash > 0 && (p.flash > prev.flash || p.action !== prev.action)) {
       const hit = ['hit', 'power', 'counter', 'slam', 'throw', 'out'].includes(p.action)
       if (hit && p.id === id) view.impact()
-      actionSound(p.action)
+      if (p.action !== 'hit' || !['throw', 'power'].includes(p.impact)) actionSound(p.action)
     }
-    if (p.id === id && prev && prev.vy < -4 && p.y === 0) noise(0.09, 760, 0.3)
+    if (p.id === id && prev && prev.vy < -4 && isGrounded(s.mapId, s.round, p, s.time)) noise(0.09, 760, 0.3)
   }
-  for (const t of waves)
-    if (old && s.time >= t && old.time < t) {
+  const collapses = collapseTimes(s.mapId)
+  for (const t of collapses)
+    if (old && old.round === s.round && old.mapId === s.mapId && s.time >= t && old.time < t) {
       view.impact()
       noise(0.64, 390, 1)
     }
@@ -528,8 +539,14 @@ function update(s: State) {
   $('round').textContent = 'Runde ' + s.round
   $('alive').textContent = s.players.filter((p) => p.alive).length + ' aktiv'
   const seconds = Math.max(0, Math.ceil(duration - s.time))
-  const variant = mode(s.round)
-  $('variant').textContent = variant.title
+  const mapId = s.mapId
+  const original = mapId === 'baustellendach'
+  const variant = original ? mode(s.round) : newMaps[mapId]
+  const title = original ? 'Baustellendach · ' + variant.title : variant.title
+  $('variant').textContent = title
+  document.querySelector('.arena-name')!.innerHTML =
+    '<i class="slashes"></i>' + (original ? 'Kran 17' : variant.title)
+  $('repeat').hidden = !(s.training && (s.phase === 'play' || s.phase === 'score'))
   $('retry').hidden = !(s.training && !me.alive && s.phase === 'play')
   const combat = $('combat')
   combat.hidden = !me.alive || s.phase !== 'play'
@@ -566,20 +583,15 @@ function update(s: State) {
     )
     .join('')
   if ($('scores').innerHTML !== scores) $('scores').innerHTML = scores
-  const next = waves.find((t) => t > s.time) ?? Infinity
-  const pulse = pulseAt(s.round, s.time)
-  const warning =
-    pulse && pulse.age < 0
-      ? 'Druckwelle · Springen!'
-      : next - s.time <= 2
-        ? 'Einsturz in ' + Math.ceil(next - s.time) + ' s'
-        : ''
-  if (warning && warning !== $('warning').textContent) tone(580, 450, 0.12, 'triangle', 0.11)
+  const pulse = pulseAt(s.round, s.time, s.mapId)
+  const warning = pulse && pulse.age < 0 ? 'Druckwelle · Springen!' : collapseWarning(s.mapId, s.time)
+  if (s.phase === 'play' && warning && warning !== $('warning').textContent) warningSound()
   $('warning').textContent = s.phase === 'play' ? warning : ''
   const keysText = (...ks: string[]) => '<kbd>' + ks.map(key).join(' ') + '</kbd>'
   let hint =
-    keysText('up', 'left', 'down', 'right') +
-    ' Laufen ' +
+    '<kbd>' +
+    movementKeys() +
+    '</kbd> Laufen ' +
     keysText('jump') +
     ' Springen ' +
     keysText('grab') +
@@ -588,7 +600,13 @@ function update(s: State) {
     ' Schubsen ' +
     keysText('dodge') +
     ' Abwehr'
-  if (me.y > 0.32 && me.slamCD <= 0 && me.stun <= 0 && me.cd <= 0)
+  if (
+    !isGrounded(s.mapId, s.round, me, s.time) &&
+    me.y > 0.32 &&
+    me.slamCD <= 0 &&
+    me.stun <= 0 &&
+    me.cd <= 0
+  )
     hint = keysText('push') + ' Aufprall · Gegner im Umkreis wegstoßen'
   else if (me.stun > 0 && me.impact === 'clash') hint = 'Gleichzeitig geschubst!'
   else if (me.stun > 0) hint = keysText('grab') + ' Zum Festhalten gedrückt halten'
@@ -598,8 +616,29 @@ function update(s: State) {
       target(s, me, 1.92)?.id === me.comboTarget
         ? keysText('push') + ' Jetzt Kombo treffen!'
         : 'Für die Kombo nachsetzen!'
-  if (!me.alive) hint = 'Ausgeschieden · Du steigst in der nächsten Runde wieder ein'
-  else if (me.hang > 0) hint = keysText('jump') + ' Hochziehen!'
+  if (s.training && pref.tips !== '0' && me.alive && me.stun <= 0 && me.dodgeCD === 0 && target(s, me, 2.4))
+    hint = keysText('dodge') + ' Im Stand parieren'
+  if (!me.alive) {
+    const reason =
+      me.action !== 'out'
+        ? 'Du schaust zu'
+        : me.blame > 0
+          ? (
+              {
+                pulse: 'Druckwelle',
+                throw: 'Wurf',
+                power: 'Kraftwurf',
+                combo: 'Kombo',
+                domino: 'Mitgerissen',
+                counter: 'Konter',
+                push: 'Schubser',
+                slam: 'Aufprall',
+                clash: 'Zusammenprall',
+              } as Record<string, string>
+            )[me.impact]
+          : 'Halt verloren'
+    hint = (reason || 'Ausgeschieden') + ' · Nächste Runde bist du wieder dabei'
+  } else if (me.hang > 0) hint = keysText('jump') + ' Hochziehen!'
   else if (me.held >= 0)
     hint = me.tried
       ? 'Gepackt!'
@@ -616,18 +655,22 @@ function update(s: State) {
         : me.grip >= throwReady
           ? keysText('push') + ' Werfen! ' + keysText('grab') + ' für Kraftwurf halten'
           : 'Halten …'
+  if (s.training && pref.tips === '0' && me.alive) hint = ''
+  if (s.phase === 'count')
+    hint = 'Bleib oben. Halte ' + keysText('grab') + ' zum Greifen. Mit ' + keysText('push') + ' wirfst du.'
+  $('actions').hidden = !hint
   if ($('actions').innerHTML !== hint) $('actions').innerHTML = hint
   const message = $('message')
   if (s.phase === 'count')
     message.innerHTML =
       '<div class="intro"><small>' +
-      variant.title +
+      title +
       '</small>' +
       Math.max(1, Math.ceil(s.wait)) +
       '<span>' +
       variant.hint +
       '</span></div>'
-  else if (s.phase === 'play') message.textContent = ''
+  else if (s.phase === 'play') message.innerHTML = s.time < 0.52 ? '<div class="go">Los!</div>' : ''
   else {
     const win = s.players.find((p) => p.id === s.winner)
     message.innerHTML =
@@ -644,18 +687,35 @@ function update(s: State) {
           : 'Warte auf die Raumleitung'
         : 'Nächste Runde in ' + Math.ceil(s.wait) + ' s') +
       '</article>'
+    if (s.phase === 'end') {
+      message
+        .querySelector('article')!
+        .insertAdjacentHTML('beforeend', '<button id="backHome" class="plain">Zurück zum Menü</button>')
+      $('backHome').onclick = () => {
+        send({ type: 'leave' })
+        home()
+      }
+    }
     if ($('again')) $('again').onclick = () => send({ type: 'again' })
   }
 }
 function input(edge = '') {
   if (state?.phase !== 'play') return
-  const held = (k: string) => Number(keys.has(bindings[k]))
+  const held = (direction: string) => {
+    const arrow = availableArrow(direction)
+    return Number(keys.has(bindings[direction]) || (arrow !== undefined && keys.has(arrow)))
+  }
+  view?.intent(
+    held('right') - held('left'),
+    held('down') - held('up'),
+    edge === bindings.jump ? 'jump' : edge === bindings.push ? 'push' : edge ? 'key' : '',
+  )
   send({
     ...empty(),
     type: 'input',
     x: held('right') - held('left'),
     z: held('down') - held('up'),
-    grab: !!held('grab'),
+    grab: keys.has(bindings.grab),
     jump: edge === bindings.jump,
     push: edge === bindings.push,
     dodge:
@@ -677,14 +737,28 @@ window.addEventListener('keydown', (e) => {
     settings()
     return
   }
+  if (
+    (e.code === 'ArrowLeft' || e.code === 'ArrowRight') &&
+    ((modal.open && $('setup')) || (!modal.open && (!state || state.phase === 'lobby'))) &&
+    !(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)
+  ) {
+    e.preventDefault()
+    view?.turn(e.code === 'ArrowLeft' ? -0.3 : 0.3)
+    return
+  }
   if (modal.open) return
+  if (e.code === 'F1') {
+    e.preventDefault()
+    $('help').click()
+    return
+  }
   if (e.code === 'Escape' && state) {
     $('exit').click()
     return
   }
   if (
     !state ||
-    (!Object.values(bindings).includes(e.code) && e.code !== 'ShiftRight') ||
+    (!Object.values(bindings).includes(e.code) && !arrowSymbols[e.code] && e.code !== 'ShiftRight') ||
     !['play', 'count'].includes(state.phase)
   )
     return
@@ -705,12 +779,101 @@ window.addEventListener('blur', () => {
 setInterval(() => input(), 65)
 let prev = performance.now(),
   clock = 0
+try {
+  view = createScene()
+  view.quality(quality)
+  $('loading').hidden = true
+  view.renderer.domElement.addEventListener('webglcontextlost', () => {
+    $('loading').hidden = false
+    $('loading').innerHTML = 'Grafikverbindung verloren. <button class="plain" id="reload">Neu laden</button>'
+    $('reload').onclick = () => location.reload()
+  })
+} catch (err) {
+  console.error(err)
+  $('loading').innerHTML =
+    'WebGL 2 konnte nicht starten. Hardwarebeschleunigung prüfen. <button class="plain" id="reload">Erneut versuchen</button>'
+  $('reload').onclick = () => location.reload()
+}
+let frameTime = 0
+let frozen: State | undefined,
+  freezeClock = 0
+let monitor: HTMLElement | undefined
+if (import.meta.env.DEV) {
+  const dev = {
+    freeze: (offset: number, at?: number) => {
+      if (!frozen) {
+        frozen = structuredClone(state)
+        freezeClock = clock
+      }
+      if (frozen && at !== undefined) {
+        frozen.time = at
+        frozen.phase = 'play'
+        update(frozen)
+      }
+      view?.shift(offset)
+      return frozen
+    },
+    resume: () => {
+      view?.shift(0)
+      frozen = undefined
+    },
+  }
+  Object.assign(window, { __ROOF_DEV__: dev })
+  addEventListener('keydown', (e) => {
+    if (e.code === 'F3') {
+      e.preventDefault()
+      if (monitor) {
+        monitor.remove()
+        monitor = undefined
+      } else {
+        monitor = document.createElement('pre')
+        monitor.style.cssText =
+          'position:fixed;left:8px;bottom:80px;color:#8fffee;padding:10px;background:#011928cf;z-index:6;pointer-events:none'
+        document.body.append(monitor)
+      }
+    }
+    if (e.code === 'BracketLeft') dev.freeze(-7)
+    if (e.code === 'BracketRight') dev.freeze(7)
+    if (e.code === 'Backslash') dev.resume()
+  })
+}
 function animate(now: number) {
+  frameTime = now - prev
   const delta = Math.min(0.08, (now - prev) / 1000)
   prev = now
   clock += delta
-  if (view && state && state.phase !== 'lobby')
-    view.draw(state, id, delta, clock, reduce, {
+  soundtrack(state)
+  if (monitor && state)
+    monitor.textContent = [
+      state.mapId +
+        ' ' +
+        state.phase +
+        ' · ' +
+        frameTime.toFixed(1) +
+        ' ms · ' +
+        view?.renderer.info.render.calls +
+        ' draws',
+      ...state.players
+        .filter((p) => p.alive)
+        .map(
+          (p) =>
+            p.name +
+            ' v=' +
+            [p.vx, p.vy, p.vz].map((x) => x.toFixed(1)).join('/') +
+            ' Boden ' +
+            (isGrounded(state!.mapId, state!.round, p, state!.time) ? p.y : '–') +
+            ' Griff ' +
+            p.holding +
+            '/' +
+            p.held +
+            ' Kante ' +
+            p.hang,
+        ),
+    ].join('\n')
+  if (!state || state.phase === 'lobby' || state.phase === 'end')
+    view?.terrace(state, id, skin, !!(modal.open && $('setup')), delta, clock, reduce)
+  else if (view)
+    view.draw(frozen ?? state, id, frozen ? 0 : delta, frozen ? freezeClock : clock, reduce, {
       jump: key('jump'),
       grab: key('grab'),
       push: key('push'),
@@ -719,5 +882,14 @@ function animate(now: number) {
 }
 requestAnimationFrame(animate)
 Object.defineProperty(window, '__THREE_GAME_DIAGNOSTICS__', {
-  get: () => ({ state, id, render: view?.renderer.info.render, ragdolls: view?.ragdolls }),
+  get: () => ({
+    state,
+    id,
+    frameTime,
+    quality,
+    memory: view?.renderer.info.memory,
+    render: view?.renderer.info.render,
+    ragdolls: view?.ragdolls,
+    framing: view?.framing(),
+  }),
 })

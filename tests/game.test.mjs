@@ -1,15 +1,17 @@
-import { Group } from 'three'
+import { Group, Vector3 } from 'three'
+import { legSolver, stepForward, stepLift } from '../src/entities/gait.ts'
 import { ragdoll } from '../src/entities/ragdoll.ts'
-import { layout, mode, waves, duration } from '../src/game/rounds.ts'
+import { layout, mode, waves, duration, isGrounded, coversFor, spawnsFor } from '../src/game/rounds.ts'
+import { coverRadius, hitsCover, mapIds, newMaps } from '../src/game/maps.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { tick, room, player, resetRound, empty, tiles, floor } from '../src/game/arena.ts'
+import { tick, room, player, resetRound, empty, queueInput, tiles, floor } from '../src/game/arena.ts'
 function setup() {
   const s = room('SAMPLE', 0)
   const a = player(0, 'Mika'),
     b = player(1, 'Lou')
   s.players = [a, b]
-  resetRound(s)
+  resetRound(s, () => 0)
   s.phase = 'play'
   s.time = 3
   Object.assign(a, { x: 0, z: 0, dx: 1, dz: 0 })
@@ -331,7 +333,27 @@ test('Ein Richtungswechsel beim Abwurf nimmt die gehaltene Figur mit', () => {
   assert.ok(b.x < a.x && b.vx < 0)
 })
 
-test('Gelenke halten beim Sturz ihre Länge, landen auf Beton und blenden wieder aus', () => {
+test('Umschalt wertet die Richtung beim Drücken aus, auch bei sofortigem Loslassen oder Anlaufen', () => {
+  for (const x of [0, -1]) {
+    const { a, step } = setup()
+    const press = queueInput(empty(), { ...empty(), x, dodge: true })
+    const latest = queueInput(press, { ...empty(), x: x ? 0 : 1 })
+    step(1, latest)
+    assert.equal(a.action, x ? 'dash' : 'brace')
+    assert.equal(a.vx, x ? -13.5 : 0)
+  }
+})
+
+test('Beim schnellen Richtungswechsel zählt für den Schubser F, für den Lauf die letzte Eingabe', () => {
+  const { a, b, step } = setup()
+  a.dx = -1
+  const press = queueInput(empty(), { ...empty(), x: 1, push: true })
+  step(1, queueInput(press, { ...empty(), x: -1 }))
+  assert.equal(b.impact, 'push')
+  assert.ok(b.vx > 0 && a.vx < 0)
+})
+
+function testRig() {
   function joint(parent, x, y, z = 0) {
     const part = new Group()
     parent.add(part)
@@ -349,9 +371,37 @@ test('Gelenke halten beim Sturz ihre Länge, landen auf Beton und blenden wieder
       shoe = joint(shin, 0, -0.382, 0.023)
     const arm = joint(body, side * 0.32, 0.535),
       elbow = joint(arm, 0, -0.337)
-    return { leg, shin, shoe, arm, elbow }
+    return { side, leg, shin, shoe, arm, elbow }
   })
-  const doll = ragdoll({ root, hips, body, head, limbs })
+  return { root, hips, body, head, limbs }
+}
+
+test('Die Standsohle bleibt bei Gewichtsverlagerung und wechselndem Tempo am selben Ort', () => {
+  const rig = testRig()
+  const { root, hips, limbs } = rig
+  const plant = legSolver(rig)
+  for (const l of limbs) {
+    const length = 0.92
+    for (const phase of [0, 0.07, 0.18, 0.33, 0.58, 0.68]) {
+      root.position.z = length * phase * root.scale.z
+      hips.position.set(0.04 * Math.sin(phase * 9), 0.79, 0)
+      hips.rotation.set(0.1, 0, l.side * (phase - 0.34) * 0.3)
+      plant(l, l.side * 0.06, stepForward(phase, length), stepLift(phase), 0, 1)
+      for (const z of [-0.15, 0.27]) {
+        const sole = l.shoe.localToWorld(new Vector3(0, -0.099, z))
+        const target = new Vector3(l.side * 0.213, 0.005, length * 0.34 + z).multiplyScalar(root.scale.z)
+        assert.ok(sole.distanceTo(target) < 1e-6)
+      }
+    }
+  }
+  assert.ok(stepLift(1.25) > 0.2)
+  assert.equal(stepForward(0, 0.92).toFixed(6), stepForward(2, 0.92).toFixed(6))
+})
+
+test('Gelenke halten beim Sturz ihre Länge, landen auf Beton und blenden wieder aus', () => {
+  const rig = testRig()
+  const { root, hips } = rig
+  const doll = ragdoll(rig)
   const { a, b, step, s } = setup()
   a.x = -3
   b.x = -2
@@ -378,4 +428,382 @@ test('Gelenke halten beim Sturz ihre Länge, landen auf Beton und blenden wieder
   }
   assert.ok(tipped && ground)
   assert.equal(doll.active, false)
+})
+
+function onMap(id, count = 2) {
+  const s = room('MAP', 0)
+  s.players = Array.from({ length: count }, (_, i) => player(i, 'Spieler ' + i))
+  resetRound(s, () => (mapIds.indexOf(id) + 0.5) / mapIds.length)
+  s.phase = 'play'
+  return s
+}
+
+test('Jede Map hat dieselbe Losgröße und jede Runde zieht genau einmal, auch bei einer Wiederholung', (t) => {
+  const s = room('DRAW', 0)
+  const counts = new Map(mapIds.map((id) => [id, 0]))
+  const samples = 100 * mapIds.length
+  for (let i = 0; i < samples; i++) {
+    resetRound(s, () => (i + 0.5) / samples)
+    counts.set(s.mapId, counts.get(s.mapId) + 1)
+  }
+  assert.deepEqual(
+    [...counts.values()],
+    mapIds.map(() => 100),
+  )
+
+  const draws = [0.26, 0.26, 0.87]
+  const rng = t.mock.method(Math, 'random', () => draws.shift())
+  resetRound(s)
+  assert.equal(s.mapId, mapIds[1])
+  s.wait = 0
+  tick(s, new Map())
+  assert.equal(s.phase, 'play')
+  assert.equal(rng.mock.callCount(), 1)
+  s.phase = 'score'
+  s.wait = 0
+  tick(s, new Map())
+  assert.equal(s.phase, 'count')
+  assert.equal(s.mapId, mapIds[1])
+  resetRound(s)
+  assert.equal(s.mapId, mapIds.at(-1))
+  assert.equal(rng.mock.callCount(), 3)
+})
+
+test('Alle Maps starten mit vier freien, spiegelgleichen Plätzen auf demselben Stockwerk', () => {
+  for (const id of mapIds) {
+    const s = onMap(id, 4)
+    assert.equal(s.mapId, id)
+    assert.equal(
+      s.players.every((p) => p.y === 0 && isGrounded(id, s.round, p, 0)),
+      true,
+    )
+    const cover = coversFor(id)
+    assert.equal(
+      s.players.some((p) => hitsCover(cover, p.x, p.z, p.y)),
+      false,
+    )
+    const [a, b, c, d] = spawnsFor(id)
+    assert.deepEqual([a[0], a[1]], [-c[0], -c[1]])
+    assert.deepEqual([b[0], b[1]], [-d[0], -d[1]])
+    for (const p of s.players) {
+      const distances = cover.map((c) => Math.hypot(p.x - c.x, p.z - c.z)).sort((a, b) => a - b)
+      assert.deepEqual(
+        distances,
+        cover.map((c) => Math.hypot(a[0] - c.x, a[1] - c.z)).sort((a, b) => a - b),
+      )
+    }
+  }
+})
+
+function walk(s, x, z) {
+  const p = s.players[0]
+  for (let i = 0; i < 180; i++) {
+    assert.ok(p.alive && p.y >= -0.02, s.mapId + ' verlor den Boden')
+    const dx = x - p.x
+    const dz = z - p.z
+    const d = Math.hypot(dx, dz)
+    if (d < 0.04) return
+    const speed = Math.min(1, d * 2.4)
+    tick(s, new Map([[p.id, { ...empty(), x: (speed * dx) / d, z: (speed * dz) / d }]]))
+  }
+  assert.fail(s.mapId + ' erreicht ' + [x, z] + ' nicht')
+}
+
+test('Beide Rampen jeder mehrstöckigen Map sind in beide Richtungen begehbar', () => {
+  for (const side of [-1, 1]) {
+    const werft = onMap('werft')
+    const p = werft.players[0]
+    Object.assign(p, { x: -5.5, z: side * 6.7 })
+    Object.assign(werft.players[1], { x: 8, z: 0 })
+    walk(werft, 0, side * 6.7)
+    walk(werft, 0, 0)
+    assert.equal(p.y, 4)
+    walk(werft, 0, -side * 6.7)
+    assert.equal(p.y, 0)
+
+    const parkdeck = onMap('parkdeck')
+    const q = parkdeck.players[0]
+    Object.assign(q, { x: side * 6.6, z: 4.8 })
+    Object.assign(parkdeck.players[1], { x: 0, z: -4 })
+    walk(parkdeck, side * 9, 4.8)
+    walk(parkdeck, side * 9, 0)
+    walk(parkdeck, side * 2.45, 0)
+    assert.equal(q.y, 3.6)
+    walk(parkdeck, side * 2.45, 2.9)
+    walk(parkdeck, -side * 2.45, 2.9)
+    walk(parkdeck, -side * 2.45, 0)
+    walk(parkdeck, -side * 9, 0)
+    assert.equal(q.y, 0)
+  }
+})
+
+test('Bots erreichen das Parkdeck über die Auffahrten, ohne gegen die Rampenseite zu laufen', () => {
+  const s = onMap('parkdeck', 4)
+  for (const p of s.players) p.bot = true
+  const reachedUpper = new Set()
+  for (let i = 0; i < 420; i++) {
+    tick(s, new Map())
+    for (const p of s.players)
+      if (p.y === 3.6 && isGrounded(s.mapId, s.round, p, s.time)) reachedUpper.add(p.id)
+  }
+  assert.ok(reachedUpper.has(1) && reachedUpper.has(3))
+})
+
+test('Deckung ist massiv und der Aufprall auf dem Oberdeck trifft keine Spieler darunter', () => {
+  const s = onMap('frachtkai')
+  const a = s.players[0]
+  const c = newMaps.frachtkai.covers[0]
+  Object.assign(a, { x: c.x - 2.5, z: c.z })
+  for (let i = 0; i < 30; i++) tick(s, new Map([[a.id, { ...empty(), x: 1 }]]))
+  assert.ok(a.x > c.x - 2 && a.x < c.x - c.w / 2 - coverRadius)
+  assert.equal(a.vx, 0)
+
+  const w = onMap('werft', 3)
+  const [p, above, below] = w.players
+  Object.assign(p, { x: 0, y: 4.9, z: 0 })
+  Object.assign(above, { x: 1.4, y: 4, z: 0 })
+  Object.assign(below, { x: 1.4, y: 0, z: 0 })
+  tick(w, new Map([[p.id, { ...empty(), push: true }]]))
+  for (let i = 0; i < 6; i++) tick(w, new Map())
+  assert.equal(p.action, 'slam')
+  assert.equal(above.impact, 'slam')
+  assert.equal(below.impact, '')
+  assert.equal(below.y, 0)
+})
+
+test('Frachtbrücken stürzen nacheinander ein und Schaltschränke schirmen die Radarwelle ab', () => {
+  const f = onMap('frachtkai', 3)
+  const [north, south, middle] = f.players
+  Object.assign(north, { x: 0, z: -8 })
+  Object.assign(south, { x: 0, z: 8 })
+  Object.assign(middle, { x: 0, z: 0 })
+  f.time = 13 - 1 / 60
+  assert.ok(f.players.every((p) => isGrounded(f.mapId, f.round, p, f.time)))
+  tick(f, new Map())
+  assert.ok(north.vy < 0 && south.vy === 0)
+  assert.equal(middle.y, 0)
+  f.time = 26 - 1 / 60
+  assert.ok(isGrounded(f.mapId, f.round, south, f.time))
+  tick(f, new Map())
+  assert.ok(south.vy < 0)
+  assert.equal(middle.y, 0)
+
+  const s = onMap('radar')
+  const [sheltered, exposed] = s.players
+  Object.assign(exposed, { x: 0, z: -5 })
+  s.time = 6.5
+  for (let i = 0; i < 40; i++) tick(s, new Map())
+  assert.equal(sheltered.lastWave, 6)
+  assert.equal(sheltered.impact, '')
+  assert.equal(exposed.impact, 'pulse')
+})
+
+import { encode, decode } from '../src/game/wire.ts'
+import { timing } from '../src/game/arena.ts'
+import { createSeededRandom } from '../src/utils/random.ts'
+
+test('Kompakter Zustand erhält alle vier Plätze, Eingriffe und Werte', () => {
+  const s = onMap('radar', 4)
+  s.players[2].held = 1
+  s.players[1].holding = 2
+  const data = encode(s)
+  assert.ok(data.length < JSON.stringify(s).length * 0.6)
+  assert.deepEqual(
+    decode(JSON.parse(data).state),
+    JSON.parse(JSON.stringify(s, (_, v) => (typeof v === 'number' ? Math.round(v * 1000) / 1000 : v))),
+  )
+})
+test('Einsturz beendet Kantenrettung und alle Verbindungen genau beim Bruch', () => {
+  const { s, a, b, step } = setup()
+  Object.assign(a, { x: 8.95, z: 8 })
+  Object.assign(b, { x: 9.99, z: 8 })
+  s.time = 11.8
+  step(3, {}, { x: 1, grab: true })
+  step(1, { grab: true }, { grab: true })
+  assert.equal(a.holding, 1)
+  step(9, { grab: true }, { grab: true })
+  assert.equal(a.holding, -1)
+  assert.equal(b.held, -1)
+  assert.equal(b.hang, 0)
+})
+test('Unterquerung in der Werft, Sprung unter der Decke und Fall durchs Atrium', () => {
+  const w = onMap('werft')
+  Object.assign(w.players[0], { x: -8, z: 0 })
+  walk(w, 8, 0)
+  Object.assign(w.players[0], { x: 0, z: 0, vx: 0 })
+  for (let i = 0; i < 60; i++) {
+    tick(w, new Map([[0, { ...empty(), jump: i === 0 }]]))
+    assert.ok(w.players[0].y + 1.65 < 3.69)
+  }
+  const s = onMap('parkdeck')
+  const a = s.players[0]
+  Object.assign(a, { x: 0, z: 0, y: 4.7, vy: -2 })
+  for (let i = 0; i < 60; i++) tick(s, new Map())
+  assert.equal(a.y, 0)
+  assert.ok(a.alive)
+})
+test('Eine schnelle Figur durchquert keine dünne Deckung', () => {
+  const s = onMap('parkdeck'),
+    p = s.players[0],
+    c = newMaps.parkdeck.covers[0]
+  Object.assign(p, { x: c.x, z: c.z - 2.6, vz: 360, stun: 1 })
+  tick(s, new Map())
+  assert.ok(p.z < c.z - c.d / 2)
+  assert.equal(p.vz, 0)
+})
+test('Rettung am Oberdeck, auch wenn neben der Kante eine untere Etage liegt', () => {
+  const s = onMap('werft'),
+    [p, q] = s.players
+  Object.assign(p, { x: 5.72, z: 0, y: 4, dx: 1, dz: 0 })
+  Object.assign(q, { x: 6.59, z: 0, y: 4 })
+  const run = (n, u, v) => {
+    for (let i = 0; i < n; i++)
+      tick(
+        s,
+        new Map([
+          [0, { ...empty(), ...u }],
+          [1, { ...empty(), ...v }],
+        ]),
+      )
+  }
+  run(2, {}, { x: 1, grab: true })
+  assert.ok(q.hang > 0)
+  run(1, { grab: true }, { grab: true })
+  assert.equal(p.holding, q.id)
+  run(Math.ceil(timing.pull * 60) + 2, { x: -1, grab: true }, { grab: true })
+  run(32, {}, {})
+  assert.equal(q.grabs, 1)
+  assert.equal(q.y, 4)
+})
+test('Ein Wurf quer über die Rampe behält die Richtung und fällt auf das untere Deck', () => {
+  const s = onMap('werft'),
+    [p, q] = s.players
+  Object.assign(p, { x: 0, z: 4, y: 2, dx: 1, dz: 0 })
+  Object.assign(q, { x: 1, z: 4, y: 2 })
+  for (let i = 0; i < 41; i++) tick(s, new Map([[0, { ...empty(), grab: true, push: i === 40 }]]))
+  assert.equal(q.impact, 'throw')
+  assert.ok(q.vx > 0)
+  for (let i = 0; i < 90; i++) tick(s, new Map())
+  assert.equal(q.y, 0)
+  assert.ok(q.alive && q.x > 2)
+})
+test('Kartenwahl gilt nur im Training und jede Bot-Stärke spielt auf jeder Karte aktiv', () => {
+  const rand = createSeededRandom(17)
+  for (const selected of mapIds)
+    for (const level of ['easy', 'normal', 'hard']) {
+      const s = Object.assign(room('TRAIN', 0, true), { selected, level })
+      s.players = [0, 1, 2, 3].map((i) => player(i, 'Bot' + i, true))
+      resetRound(s, rand)
+      assert.equal(s.mapId, selected)
+      s.phase = 'play'
+      for (let i = 0; i < 3601 && s.phase === 'play'; i++) tick(s, new Map())
+      assert.equal(s.phase, 'score')
+      assert.ok(
+        s.players.some((p) => p.impulse || !p.alive),
+        selected + ' ' + level,
+      )
+      const scores = s.players.reduce((n, p) => p.score + n, 0)
+      assert.equal(scores, s.winner < 0 ? 0 : 1)
+      tick(s, new Map())
+      assert.equal(
+        s.players.reduce((n, p) => p.score + n, 0),
+        scores,
+      )
+    }
+})
+test('Befreiung ist einmalig, zu spät bleibt zu spät, Griff verfällt', () => {
+  for (const when of [5, 36]) {
+    const { a, b, step } = setup()
+    step(when, { grab: true })
+    step(1, { grab: true }, { jump: true })
+    assert.equal(b.held, a.id)
+    step(16, { grab: true })
+    step(1, { grab: true }, { jump: true })
+    assert.equal(b.held, a.id)
+    step(Math.ceil(timing.hold * 60), { grab: true })
+    assert.equal(a.holding, -1)
+    assert.equal(b.held, -1)
+  }
+})
+import {
+  collapseWarning,
+  collapseTimes,
+  warningAt,
+  pulseAt,
+  groundHeight,
+  surfacesFor,
+} from '../src/game/rounds.ts'
+test('Zwei volle Sekunden Vorwarnung und gemeinsamer Kollisionszeitpunkt auf jeder Karte', () => {
+  for (const id of mapIds)
+    for (const at of collapseTimes(id)) {
+      const plate = surfacesFor(id, 1).find((p) => p.at === at)
+      assert.ok(plate)
+      const supported = (t) => groundHeight(id, 1, plate.x, plate.z, t, 0)
+      assert.equal(warningAt(at, at - 2 - 1 / 60), false)
+      for (let i = 120; i > 0; i--) {
+        const t = at - i / 60
+        assert.ok(warningAt(at, t))
+        assert.match(collapseWarning(id, t), /Einsturz/)
+        assert.equal(supported(t), 0)
+        if (id === 'radar') assert.equal(pulseAt(1, t, id), undefined)
+      }
+      assert.equal(supported(at), undefined)
+      assert.equal(warningAt(at, at), false)
+      assert.equal(collapseWarning(id, at), '')
+    }
+  assert.equal(pulseAt(1, 6, 'radar').age, 0)
+})
+test('Echter Sprung vom oberen Ring durch das Atrium nach dem ersten Bruch', () => {
+  const s = onMap('parkdeck')
+  s.time = 12
+  const p = s.players[0]
+  Object.assign(p, { x: 0, z: -2.3, y: 3.6 })
+  let peak = 0
+  for (let i = 0; i < 90; i++) {
+    tick(s, new Map([[0, { ...empty(), jump: i === 0, z: i < 18 ? 0.88 : i < 32 ? -0.35 : 0 }]]))
+    peak = Math.max(peak, p.y)
+  }
+  assert.ok(peak > 4.8)
+  assert.ok(p.alive && Math.abs(p.z) < 2, 'z=' + p.z)
+  assert.equal(p.y, 0)
+})
+test('Kantenfang nach einem Schubser und vollständige Selbstrettung', () => {
+  const { a, b, step } = setup()
+  a.x = 7.4
+  b.x = 8.4
+  step(1, { push: true })
+  assert.equal(b.impact, 'push')
+  for (let i = 0; i < 40 && !b.hang; i++) step(1, {}, { grab: true })
+  assert.ok(b.hang > 0)
+  step(1, {}, { grab: true, jump: true })
+  assert.ok(b.climb > 0)
+  step(30)
+  assert.ok(b.alive && b.grabs === 1 && b.y === 0 && b.x < 10)
+})
+test('Durchgehende Auffahrten nach dem Hofbruch und bleibende Mittelbrücke', () => {
+  for (const side of [-1, 1]) {
+    const w = onMap('werft')
+    w.time = 34
+    Object.assign(w.players[0], { x: 0, z: side * 6.7 })
+    walk(w, 0, 0)
+    assert.equal(w.players[0].y, 4)
+    const k = onMap('frachtkai')
+    k.time = 27
+    Object.assign(k.players[0], { x: side * 4, z: 0 })
+    walk(k, -side * 4, 0)
+  }
+})
+test('Ein Sprung direkt vor dem Stampfen löst nach dem Aufprall keinen zweiten Sprung aus', () => {
+  for (const gap of [0, 1]) {
+    const { a, step } = setup()
+    step(1, { jump: true })
+    step(4)
+    if (gap) step(1, { jump: true })
+    step(1, { jump: !gap, push: true })
+    assert.ok(a.slam)
+    step(9)
+    assert.equal(a.action, 'slam')
+    assert.equal(a.y, 0)
+    assert.equal(a.jumpBuffer, 0)
+  }
 })

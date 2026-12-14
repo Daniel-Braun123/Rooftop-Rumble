@@ -1,10 +1,12 @@
+import { encode } from './src/game/wire.ts'
+import { mapIds } from './src/game/maps.ts'
 import { createServer } from 'node:http'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { resolve, extname, sep } from 'node:path'
 import { randomBytes, randomInt } from 'node:crypto'
 import { networkInterfaces } from 'node:os'
 import { WebSocketServer, WebSocket } from 'ws'
-import { room, player, resetRound, empty, release, tick, names, dt } from './src/game/arena.ts'
+import { room, player, resetRound, empty, queueInput, release, tick, names, dt } from './src/game/arena.ts'
 import type { State, Player, Input } from './src/game/arena.ts'
 
 const dev = process.argv.includes('--dev'),
@@ -21,7 +23,15 @@ const types: Record<string, string> = {
   '.woff2': 'font/woff2',
   '.svg': 'image/svg+xml',
 }
+const stamp = dev
+  ? 0
+  : Math.floor(Math.max((await stat('dist/index.html')).mtimeMs, (await stat('server.ts')).mtimeMs))
 const server = createServer(async (req, res) => {
+  if (req.url === '/version') {
+    res.setHeader('Cache-Control', 'no-store')
+    res.end('Rooftop Rumble ' + stamp)
+    return
+  }
   if (vite) return vite.middlewares(req, res)
   try {
     const path = new URL(req.url || '/', 'http://localhost').pathname
@@ -44,9 +54,7 @@ const send = (ws: WebSocket | null, data: object) => {
   if (ws?.readyState === 1) ws.send(JSON.stringify(data))
 }
 function broadcast(g: Game) {
-  const data = JSON.stringify({ state: g.s }, (_, v) =>
-    typeof v === 'number' ? Math.round(v * 1000) / 1000 : v,
-  )
+  const data = encode(g.s)
   for (const { ws } of g.clients) if (ws?.readyState === 1 && ws.bufferedAmount < 50000) ws.send(data)
 }
 function remove(g: Game, c: Client) {
@@ -114,6 +122,11 @@ sockets.on('connection', (ws, req) => {
     }
     if (!a || typeof a.type !== 'string') return
     if (!g || !c) {
+      if (a.type === 'seats') {
+        const place = games.get(a.code)
+        send(ws, { seats: place?.s.players.map((p) => p.id) ?? [], code: a.code })
+        return
+      }
       if (!['new', 'join', 'train', 'back'].includes(a.type)) return
       let game: Game | undefined
       if (a.type === 'new' || a.type === 'train') {
@@ -130,6 +143,7 @@ sockets.on('connection', (ws, req) => {
         const old = game.clients.find((b) => b.key === a.key)
         if (!old) return error('Dein Platz ist nicht mehr reserviert.')
         // A refresh can reach the proxy before it forwards the previous socket's close.
+        if (old.p.holding >= 0 || old.p.held >= 0) release(s, old.p)
         const previous = old.ws
         old.ws = ws
         if (previous) {
@@ -162,6 +176,8 @@ sockets.on('connection', (ws, req) => {
       g.clients.push(c)
       s.players.push(p)
       if (s.training) {
+        if (mapIds.includes(a.map)) s.selected = a.map
+        if (a.level === 'easy' || a.level === 'hard') s.level = a.level
         for (const other of ids)
           if (other !== id) s.players.push(player(other, names[other] + ' [Bot]', true))
         resetRound(s)
@@ -179,8 +195,14 @@ sockets.on('connection', (ws, req) => {
       send(ws, { left: true })
       return
     }
-    if (a.type === 'retry' && s.training && s.phase === 'play' && !p.alive) {
+    if (a.type === 'retry' && s.training && (s.phase === 'play' || s.phase === 'score')) {
+      const selected = s.selected
+      if (a.same) {
+        s.selected = s.mapId
+        s.round--
+      }
       resetRound(s)
+      s.selected = selected
       g.keys.clear()
       broadcast(g)
       return
@@ -192,16 +214,17 @@ sockets.on('connection', (ws, req) => {
         d = Math.max(1, Math.hypot(x, z))
       if (!Number.isFinite(d)) return
       const prev: Input = g.keys.get(p.id) ?? empty()
-      g.keys.set(p.id, {
-        x: x / d,
-        z: z / d,
-        grab: !!a.grab,
-        dodge: prev.dodge || !!a.dodge,
-        jump: prev.jump || !!a.jump,
-        push: prev.push || !!a.push,
-        grabbedAtPush: !!(a.push && a.grab) || prev.grabbedAtPush === true,
-        grabbedAtJump: !!(a.jump && a.grab) || prev.grabbedAtJump === true,
-      })
+      g.keys.set(
+        p.id,
+        queueInput(prev, {
+          x: x / d,
+          z: z / d,
+          grab: !!a.grab,
+          dodge: !!a.dodge,
+          jump: !!a.jump,
+          push: !!a.push,
+        }),
+      )
       c.last = performance.now()
       return
     }
@@ -227,6 +250,7 @@ sockets.on('connection', (ws, req) => {
   })
   ws.on('close', () => {
     if (!c || !g || c.ws !== ws) return
+    if (c.p.holding >= 0 || c.p.held >= 0) release(g.s, c.p)
     c.ws = null
     c.p.online = false
     c.p.ready = false
@@ -266,8 +290,10 @@ setInterval(() => {
       if (!g.clients.length || g.s.phase === 'lobby' || g.s.phase === 'end') continue
       const phase = g.s.phase
       tick(g.s, g.keys)
-      for (const input of g.keys.values())
+      for (const input of g.keys.values()) {
         input.dodge = input.jump = input.push = input.grabbedAtPush = input.grabbedAtJump = false
+        input.dodgeDirection = input.pushDirection = undefined
+      }
       if (phase !== g.s.phase) g.keys.clear()
       if (frame % 3 === 0 || phase !== g.s.phase) broadcast(g)
     }

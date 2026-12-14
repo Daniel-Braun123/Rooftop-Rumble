@@ -1,3 +1,4 @@
+import { PNG } from 'pngjs'
 import { test, expect, type Page } from '@playwright/test'
 const phase = (p: Page, expected: string) =>
   p.waitForFunction((v) => (window as any).__THREE_GAME_DIAGNOSTICS__.state?.phase === v, expected, {
@@ -50,7 +51,8 @@ test('Vier getrennte Sitzungen, drei Runden und Revanche', async ({ browser, bas
       await p.click('#ready')
     })
     await expect(host.locator('#ready')).toHaveText('Partie starten')
-    await host.screenshot({ path: 'artifacts/lobby.png' })
+    await host.screenshot({ path: 'artifacts/spieltest-2/lobby.png' })
+    expect(new Set(PNG.sync.read(await host.locator('canvas').screenshot()).data).size).toBeGreaterThan(90)
     await host.click('#ready')
     for (let r = 1; r <= 3; r++) {
       await all((p) => phase(p, 'play'))
@@ -72,7 +74,11 @@ test('Vier getrennte Sitzungen, drei Runden und Revanche', async ({ browser, bas
         await expect(p.locator('#scores .won')).toHaveCount(r)
       })
     }
-    await host.screenshot({ path: 'artifacts/victory.png' })
+    await host.screenshot({ path: 'artifacts/spieltest-2/victory.png' })
+    expect(new Set(PNG.sync.read(await host.locator('canvas').screenshot()).data).size).toBeGreaterThan(90)
+    await pages[2].reload()
+    await phase(pages[2], 'end')
+    await expect(pages[2].locator('#scores .won')).toHaveCount(3)
     await host.click('#again')
     await all(async (p) => {
       await expect(p.locator('#lobby')).toBeVisible()

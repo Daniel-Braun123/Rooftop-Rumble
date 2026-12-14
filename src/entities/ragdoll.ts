@@ -1,5 +1,6 @@
 import { Vector3 as V, Quaternion as Q, Matrix4, type Object3D } from 'three'
-import { floor, mode } from '../game/rounds.ts'
+import { groundHeight, rulesFor } from '../game/rounds.ts'
+import type { MapId } from '../game/maps.ts'
 import type { Player } from '../game/arena.ts'
 import type { crew } from './crew'
 
@@ -112,7 +113,7 @@ export function ragdoll({ root, hips, body, head, limbs }: Rig) {
     serial = p.impulse
     live = true
   }
-  function integrate(round: number, t: number, gravity: number, fall: boolean) {
+  function integrate(round: number, t: number, gravity: number, fall: boolean, mapId: MapId) {
     for (let i = 0; i < x.length; i++) {
       diff.subVectors(x[i], last[i]).multiplyScalar(0.993)
       last[i].copy(x[i])
@@ -137,9 +138,10 @@ export function ragdoll({ root, hips, body, head, limbs }: Rig) {
       for (let i = 0; i < x.length; i++) {
         const pos = x[i],
           prev = last[i]
-        if (pos.y >= radii[i] || prev.y < -0.08 || !floor(pos.x, pos.z, t, round)) continue
+        const height = groundHeight(mapId, round, pos.x, pos.z, t, prev.y + 0.08)
+        if (height === undefined || pos.y >= height + radii[i]) continue
         const dy = pos.y - prev.y
-        pos.y = radii[i]
+        pos.y = height + radii[i]
         prev.y = pos.y + Math.min(0, dy) * 0.19
         prev.x += (pos.x - prev.x) * 0.24
         prev.z += (pos.z - prev.z) * 0.24
@@ -159,7 +161,14 @@ export function ragdoll({ root, hips, body, head, limbs }: Rig) {
     q.setFromUnitVectors(axis, dir)
     bone.quaternion.slerp(q, weight)
   }
-  function solve(p: Player, round: number, t: number, delta: number, reset: boolean) {
+  function solve(
+    p: Player,
+    round: number,
+    t: number,
+    delta: number,
+    reset: boolean,
+    mapId: MapId = 'baustellendach',
+  ) {
     const fall = p.y < -0.12 && p.hang <= 0 && p.climb <= 0
     const hit = p.stun > 0 && p.action === 'hit'
     if (reset || p.hang > 0 || p.climb > 0 || p.held >= 0) {
@@ -174,9 +183,9 @@ export function ragdoll({ root, hips, body, head, limbs }: Rig) {
       return
     }
     bank += Math.min(0.067, delta)
-    const g = mode(round).gravity
+    const g = rulesFor(mapId, round).gravity
     while (bank >= step) {
-      integrate(round, t, g, fall)
+      integrate(round, t, g, fall, mapId)
       bank -= step
     }
     nodes.forEach((node, i) => saved[i].copy(node.quaternion))

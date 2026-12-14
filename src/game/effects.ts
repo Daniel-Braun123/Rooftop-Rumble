@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { createSeededRandom } from '../utils/random'
 
-export function debris(scene: T.Scene) {
+export function debris(scene: T.Object3D) {
   const capacity = 96,
     rand = createSeededRandom(626)
   const mesh = new T.InstancedMesh(new T.IcosahedronGeometry(1, 0), new T.MeshLambertMaterial(), capacity)

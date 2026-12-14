@@ -8,7 +8,10 @@
     "build": "tsc && vite build",
     "preview": "npm start",
     "test": "node --experimental-strip-types --test tests/game.test.mjs",
-    "start": "node --experimental-strip-types server.ts",
+    "start": "node scripts/start.mjs",
+    "desktop": "node scripts/start.mjs --open",
+    "test:views": "node --experimental-strip-types scripts/views.mjs",
+    "test:performance": "node --experimental-strip-types scripts/performance.mjs",
     "test:browser": "playwright test",
     "format": "prettier --write src tests server.ts playwright.config.ts index.html vite.config.ts"
   },

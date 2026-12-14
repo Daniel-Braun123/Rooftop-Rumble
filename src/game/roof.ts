@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { layout, mode, waves } from './rounds'
+import { layout, mode, waves, warningAt, warningLead } from './rounds'
 import { createSeededRandom } from '../utils/random'
 import { bake, cube, joint, orb, profile, solid } from './solid'
 
@@ -182,7 +182,7 @@ function caution() {
   }
   return new T.MeshLambertMaterial({ map: texture(c) })
 }
-function breakWarning() {
+export function breakWarning() {
   const c = document.createElement('canvas')
   c.width = c.height = 256
   const b = c.getContext('2d')!
@@ -200,7 +200,8 @@ function breakWarning() {
   b.strokeStyle = '#673e32'
   b.lineWidth = 6
   b.strokeRect(7, 7, 242, 242)
-  for (const path of [
+  const base = b.getImageData(0, 0, 256, 256)
+  const paths = [
     [
       [17, 0],
       [53, 63],
@@ -222,15 +223,29 @@ function breakWarning() {
       [230, 79],
       [255, 73],
     ],
-  ]) {
-    b.beginPath()
-    path.forEach(([x, y], i) => (i ? b.lineTo(x, y) : b.moveTo(x, y)))
-    b.stroke()
+  ]
+  const map = texture(c)
+  let frame = -1
+  const material = new T.MeshLambertMaterial({ map })
+  material.userData.crack = (age: number) => {
+    const step = Math.round(T.MathUtils.clamp((age + warningLead) / warningLead, 0, 1) * 18)
+    if (frame === step) return
+    frame = step
+    b.putImageData(base, 0, 0)
+    for (const path of paths) {
+      b.beginPath()
+      path
+        .slice(0, 2 + Math.floor(((path.length - 2) * step) / 18))
+        .forEach(([x, y], i) => (i ? b.lineTo(x, y) : b.moveTo(x, y)))
+      b.stroke()
+    }
+    map.needsUpdate = true
   }
-  return new T.MeshLambertMaterial({ map: texture(c) })
+  material.userData.crack(0)
+  return material
 }
 
-function infrastructure(scene: T.Scene) {
+function infrastructure(scene: T.Object3D) {
   const frame = joint(scene)
   // Recessed service core below the elimination plane and open steel bays below the deck.
   box(frame, '#39495a', 0, -17.2, 0, 8.35, 20, 8.35)
@@ -310,7 +325,7 @@ function airVent(group: T.Group, fan: T.Group, wind: T.Group) {
   bake(fan)
 }
 
-export function rooftop(scene: T.Scene) {
+export function rooftop(scene: T.Object3D) {
   infrastructure(scene)
   const surfaceMat = deckAtlas(),
     warning = breakWarning(),
@@ -384,6 +399,10 @@ export function rooftop(scene: T.Scene) {
       group.add(fan, wind)
       airVent(group, fan, wind)
     }
+    for (let i = 0; i < 7; i++) {
+      const side = i % 2 ? 1 : -1
+      box(group, '#565956', side * 1.975, -0.15, -1.62 + i * 0.51, 0.055, 0.13, 0.14).rotation.x = i * 0.87
+    }
     bake(group)
     return { group, surface, geo, index, x, z, edges }
   })
@@ -404,7 +423,8 @@ export function rooftop(scene: T.Scene) {
       const age = time - at
       group.visible = age < 1.38
       if (!group.visible) continue
-      const warn = age >= -2 && age < 0
+      const warn = warningAt(at, time)
+      if (warn) warning.userData.crack(reduce ? 0 : age)
       surface.material = warn ? warning : surfaceMat
       surface.geometry = warn ? warningGeo : geo
       group.position.y = age > 0 ? -17 * age * age : warn && !reduce ? 0.025 * Math.sin(time * 34) : 0

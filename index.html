@@ -9,10 +9,9 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath fill='%23ff6326' d='M10 4h8L8 36H0zm11 0h8L19 36h-8zm11 0h8L30 36h-8z'/%3E%3C/svg%3E"
     />
-    <link rel="preload" as="image" href="/skyline.png" />
   </head>
   <body>
-    <div id="scenery"></div>
+    <div id="loading" role="status">Die Hafenstadt wird aufgebaut …</div>
     <div id="world"></div>
     <main id="home">
       <div class="title">
@@ -22,6 +21,17 @@
       <nav>
         <button id="create" class="bar hot"><i data-i="plus"></i>Raum erstellen<i data-i="arrow"></i></button>
         <button id="join" class="bar"><i data-i="door"></i>Raum beitreten<i data-i="arrow"></i></button>
+
+        <div class="practice-options">
+          <select aria-label="Trainingskarte" id="map">
+            <option value="">Zufall</option>
+          </select>
+          <select aria-label="Bot-Stärke" id="level">
+            <option value="easy">Locker</option>
+            <option selected value="normal">Normal</option>
+            <option value="hard">Knifflig</option>
+          </select>
+        </div>
         <button id="practice" class="bar soft">
           <i data-i="bot"></i>Mit Bots trainieren<i data-i="arrow"></i>
         </button>
@@ -30,6 +40,7 @@
     <header>
       <div id="connection"><b></b><span>Verbinde …</span></div>
       <aside>
+        <button id="outfit" class="plain">Mika · Outfit</button>
         <button id="sound" class="square" title="Ton ausschalten" aria-label="Ton ausschalten">
           <i data-i="sound"></i>
         </button>
@@ -56,6 +67,7 @@
       <div id="warning"></div>
       <div id="combat"></div>
       <button id="retry" class="plain" hidden>Neue Trainingsrunde</button>
+      <button id="repeat" class="plain" hidden>Karte wiederholen</button>
       <div id="message"></div>
       <div id="actions"></div>
     </section>

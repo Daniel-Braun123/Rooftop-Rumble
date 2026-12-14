@@ -63,7 +63,6 @@ svg {
   stroke-width: 2.3;
   flex-shrink: 0;
 }
-#scenery,
 #world,
 canvas,
 header,
@@ -72,12 +71,7 @@ footer,
   position: fixed;
   inset: 0;
 }
-#scenery {
-  background:
-    linear-gradient(90deg, #02102144, transparent 54%),
-    linear-gradient(0deg, #010d1eb0, transparent 17%),
-    url(/skyline.png) center/cover;
-}
+
 header,
 footer,
 aside,
@@ -359,10 +353,8 @@ input:not([type='checkbox']) {
 }
 .portrait {
   display: block;
-  height: 90px;
-  background-image: url(/crew.png);
-  background-size: 480% auto;
-  background-position: var(--pic) top;
+  height: 6px;
+  background: var(--skin);
 }
 .avatars b {
   display: block;
@@ -445,8 +437,8 @@ p {
   gap: 10px;
 }
 .seat .portrait {
-  height: 42px;
-  width: 42px;
+  height: 26px;
+  width: 9px;
   border-radius: 5px;
   border-bottom: 3px solid var(--skin);
 }
@@ -476,16 +468,10 @@ p {
 #toast:empty {
   display: none;
 }
-#world {
-  display: none;
-  background:
-    radial-gradient(ellipse at 50% 40%, #42566412 27%, #10283f62 78%, #07172799),
-    url(/city.png) center/cover;
-}
+
 body.playing #world {
   display: block;
 }
-.playing #scenery,
 .playing footer,
 .playing #connection {
   display: none;
@@ -671,9 +657,14 @@ body.playing #world {
   height: 0;
   position: absolute;
   top: 100%;
-  left: calc(50% - 4px);
+  left: calc(var(--pin, 50%) - 4px);
   border: 4px solid transparent;
   border-top-color: var(--skin);
+}
+.tag.below:after {
+  top: auto;
+  bottom: 100%;
+  transform: rotate(180deg);
 }
 .tag progress {
   display: block;
@@ -699,9 +690,6 @@ body.playing #world {
   }
 }
 @media (max-aspect-ratio: 6/5) {
-  #scenery {
-    background-position: 61% center;
-  }
   #home {
     left: 6vw;
   }
@@ -721,11 +709,6 @@ body.playing #world {
   }
 }
 @media (max-width: 700px) {
-  #scenery {
-    background:
-      linear-gradient(0deg, #021022 5%, #021022b0 41%, transparent 70%),
-      url(/skyline.png) 79% top/auto 68% no-repeat;
-  }
   #home {
     left: 8vw;
     top: auto;
@@ -928,5 +911,230 @@ body.playing #world {
   .ability {
     min-width: 72px;
     font-size: 11px;
+  }
+}
+#world::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, #031329f5, #061630a6 28%, transparent 60%),
+    linear-gradient(0deg, #0513299c, transparent 23%);
+  pointer-events: none;
+}
+.playing #world::after {
+  display: none;
+}
+#loading {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  background: #08182a;
+  z-index: 9;
+}
+#world .tag {
+  z-index: 1;
+  pointer-events: none;
+}
+#hud,
+header,
+footer,
+#lobby,
+#home {
+  z-index: 2;
+}
+#toast {
+  z-index: 5;
+}
+#home {
+  top: 48%;
+}
+nav {
+  margin-top: 3vh;
+  width: clamp(288px, 31vw, 495px);
+}
+.practice-options {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 8px;
+  margin-top: 0.65vh;
+}
+select {
+  font: 700 17px var(--cond);
+  color: #eaf7ff;
+  background: #0d243ae8;
+  border: 1px solid #6f8998;
+  padding: 8px 11px;
+  border-radius: 4px;
+  cursor: pointer;
+  min-width: 0;
+}
+select:focus-visible {
+  outline: 3px solid #ffbc65;
+}
+.playing #outfit,
+body:has(#lobby:not([hidden])) #outfit,
+body:has(dialog[open] #setup) #home {
+  display: none;
+}
+dialog:has(#setup)::backdrop {
+  background: none;
+  backdrop-filter: none;
+}
+dialog:has(#setup),
+#lobby {
+  left: 4vw;
+  right: auto;
+  transform: none;
+  width: min(455px, 41vw);
+  padding: clamp(15px, 2.1vw, 30px);
+  margin: auto 0;
+  max-height: 82vh;
+}
+#lobby {
+  top: 50%;
+  transform: translateY(-50%);
+}
+#lobby .row {
+  padding: 5px 0;
+}
+#lobby .seat {
+  min-height: 39px;
+}
+#lobby h2 {
+  margin-bottom: 10px;
+}
+#lobby label {
+  margin: 10px 0 5px;
+}
+#lobby .bar {
+  margin-top: 12px;
+}
+#lobby .seat span {
+  overflow-wrap: anywhere;
+}
+.rotate {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding-top: 12px;
+  color: #bbdbec;
+  font: 700 15px var(--cond);
+}
+.rotate button {
+  font-size: 20px;
+  padding: 4px 12px;
+}
+#setup .bar {
+  margin-top: 12px;
+}
+#repeat {
+  position: absolute;
+  left: 2vw;
+  bottom: 2vh;
+  pointer-events: auto;
+  font-size: 14px;
+}
+#message .intro {
+  white-space: normal;
+  width: min(620px, 74vw);
+}
+#message .go {
+  font-size: 48px;
+  color: #ffdd85;
+  text-shadow: 0 3px 6px #051221;
+}
+.ended #message {
+  left: 4vw;
+  transform: translateY(-50%);
+  white-space: normal;
+  width: 35vw;
+}
+.ended #message article {
+  width: 100%;
+  padding: 22px;
+}
+.ended #message h2 {
+  overflow-wrap: anywhere;
+}
+.ended :is(.clock, #variant, #actions) {
+  display: none;
+}
+#scores .won {
+  animation: win 0.24s ease-out;
+}
+@keyframes win {
+  from {
+    transform: scale(1.7);
+    background: #fff;
+  }
+}
+#volume {
+  width: 45%;
+}
+#setup .avatars button:disabled {
+  opacity: 0.55;
+}
+@media (max-height: 700px) {
+  .bar {
+    height: 46px;
+  }
+  nav {
+    gap: 7px;
+  }
+  h1 {
+    font-size: min(8vw, 13vh);
+  }
+  #home {
+    top: 49%;
+  }
+  #lobby {
+    max-height: 79vh;
+    padding: 14px;
+  }
+  #lobby h2 {
+    font-size: 26px;
+  }
+  #lobby .seat {
+    min-height: 34px;
+  }
+}
+@media (max-width: 1150px) {
+  #actions {
+    font-size: 12px;
+    gap: 5px;
+    padding: 7px;
+  }
+  #repeat {
+    bottom: 11%;
+    font-size: 12px;
+  }
+  #scores div {
+    font-size: 14px;
+  }
+  .ended #message {
+    top: 56%;
+  }
+}
+@media (max-width: 850px) {
+  dialog:has(#setup),
+  #lobby {
+    width: 46vw;
+    left: 2vw;
+  }
+  .avatars {
+    gap: 3px;
+  }
+  .seat {
+    gap: 3px;
+    font-size: 13px;
+  }
+  .rotate {
+    gap: 5px;
+  }
+  .bar {
+    font-size: 17px;
   }
 }
