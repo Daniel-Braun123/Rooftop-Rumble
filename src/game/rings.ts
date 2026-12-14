@@ -1,5 +1,6 @@
 import * as T from 'three'
-import { groundHeight, pulseAt } from './rounds'
+import { groundHeight, pulseAt, pulseHalfWidth } from './rounds'
+import { coverEntry, newMaps } from './maps'
 import { colors, slamRadius, type State } from './arena'
 
 // A pool of telegraphs. Positions are snapped to the simulation event, not to the camera.
@@ -14,8 +15,42 @@ export function rings(scene: T.Object3D) {
     scene.add(mesh)
     return mesh
   }
-  const front = band('#ff6419', 0.065),
-    highlight = band('#fffad5', 0.017)
+  const charge = band('#fff1ac', 0.16)
+  const segments = 256
+  const rays = Array.from({ length: segments + 1 }, (_, i) => {
+    const x = Math.cos((i * Math.PI * 2) / segments),
+      z = Math.sin((i * Math.PI * 2) / segments)
+    const limit = 16 * coverEntry(newMaps.radar.covers, 0, 0, x * 16, z * 16, 0.25)
+    return { x, z, limit }
+  })
+  function waveBand(color: string, y: number) {
+    const m = new T.Mesh(
+      new T.RingGeometry(0.5, 1, segments),
+      new T.MeshBasicMaterial({
+        color,
+        side: T.DoubleSide,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+      }),
+    )
+    m.position.y = y
+    m.frustumCulled = false
+    scene.add(m)
+    return m
+  }
+  const front = waveBand('#ff5816', 0.22),
+    rim = waveBand('#fff7ce', 0.24)
+  const flashShape = new T.OctahedronGeometry(1)
+  const flashes = colors.map(() => {
+    const mesh = new T.Mesh(
+      flashShape,
+      new T.MeshBasicMaterial({ color: 0xe6ffff, transparent: true, depthWrite: false }),
+    )
+    mesh.visible = false
+    scene.add(mesh)
+    return { mesh, age: 1 }
+  })
   const slots = colors.map((c) => ({
     ripple: band(c, 0.09),
     edge: band('#fffced', 0.035),
@@ -36,17 +71,50 @@ export function rings(scene: T.Object3D) {
   }))
   for (const slot of slots) scene.add(slot.arc, slot.skid)
   let time = 0
-  return (s: State, t: number, reduce: boolean, reset: boolean) => {
+  function draw(s: State, t: number, reduce: boolean, reset: boolean, delta: number) {
     const pulse = pulseAt(s.round, t, s.mapId)
-    front.visible = highlight.visible = !!pulse
-    if (pulse) {
-      const r = pulse.age < 0 ? 1.5 + pulse.age * 0.78 : pulse.radius + 0.25
-      front.scale.setScalar(r)
-      highlight.scale.setScalar(r * 1.005)
-      front.position.y = 0.35
-      highlight.position.y = 0.36
-      front.material.opacity = pulse.age < 0 ? 0.6 : 0.93
-      highlight.material.opacity = 1
+    charge.visible = !!pulse && pulse.age < 0
+    front.visible = rim.visible = !!pulse && pulse.age >= 0
+    if (pulse && pulse.age < 0) {
+      charge.position.y = 0.12
+      charge.scale.setScalar(reduce ? 0.85 : 0.22 - pulse.age * 0.85)
+      charge.material.opacity = 1 + pulse.age * 0.45
+    } else if (pulse) {
+      const outer = pulse.radius + pulseHalfWidth,
+        inner = Math.max(0, pulse.radius - pulseHalfWidth)
+      const body = front.geometry.attributes.position,
+        edge = rim.geometry.attributes.position
+      for (let i = 0; i < rays.length; i++) {
+        const { x, z, limit } = rays[i]
+        // The radar deck is a square with four temporary arms. Clip each
+        // radial strip to the first cabinet face and remaining deck.
+        let end = outer
+        if (s.mapId === 'radar') {
+          const a = Math.abs(x),
+            b = Math.abs(z)
+          let deck = 6 / Math.max(a, b)
+          for (const slab of newMaps.radar.surfaces) {
+            if (!Number.isFinite(slab.at) || slab.at <= t || slab.x * x + slab.z * z <= 0) continue
+            deck = Math.max(deck, slab.x ? Math.min(10 / a, 2 / b) : Math.min(10 / b, 2 / a))
+          }
+          end = Math.min(end, limit, deck)
+        }
+        const start = Math.min(end, inner),
+          lip = Math.max(start, end - 0.095)
+        body.setXYZ(i, x * start, 0, z * start)
+        body.setXYZ(i + rays.length, x * end, 0, z * end)
+        edge.setXYZ(i, x * lip, 0, z * lip)
+        edge.setXYZ(i + rays.length, x * end, 0, z * end)
+      }
+      body.needsUpdate = edge.needsUpdate = true
+    }
+    for (const f of flashes) {
+      if (reset) f.age = 1
+      const age = (f.age += delta)
+      f.mesh.visible = age < 0.42
+      if (!f.mesh.visible) continue
+      f.mesh.material.opacity = (1 - age / 0.42) * (reduce ? 0.64 : 1)
+      f.mesh.scale.set(0.45, reduce ? 0.92 : 0.92 + age * 2, 0.45)
     }
     for (const [id, v] of slots.entries()) {
       if (reset) v.start = -2
@@ -102,5 +170,13 @@ export function rings(scene: T.Object3D) {
       }
     }
     time = t
+  }
+  return {
+    draw,
+    block(id: number, x: number, z: number) {
+      const f = flashes[id]
+      f.mesh.position.set(x * 0.92, 1.08, z * 0.92)
+      f.age = 0
+    },
   }
 }

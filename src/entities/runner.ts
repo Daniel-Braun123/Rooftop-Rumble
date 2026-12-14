@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { timing, colors, escapeEnd, escapeStart, heavyReady, throwReady, type Player } from '../game/arena'
+import { timing, colors, gripSteps, canEscape, edgeHand, type Player } from '../game/arena'
 import { ragdoll } from './ragdoll'
 import { groundHeight, isGrounded, rulesFor } from '../game/rounds'
 import { inside, newMaps, surfaceHeight, type MapId } from '../game/maps'
@@ -114,6 +114,9 @@ export function runner(scene: T.Scene, id: number) {
     const accent = reappear ? 1 : 1 - Math.exp(-delta * 42)
     const catching = p.hang > 0 || p.climb > 0
     const hang = p.hang > 0 ? 1 : clamp(p.climb / timing.climb, 0, 1)
+    const vault = p.climb > 0 ? Math.sin((1 - hang) * Math.PI) : 0
+    const tension = rescuing ? smoothstep(p.pull, 0, timing.pull) : 0
+    const slip = rescuing ? clamp((p.vx * p.dx + p.vz * p.dz) / 3, 0, 1) : 0
     const floorY = groundHeight(mapId, round, p.x, p.z, t, p.y + 0.008)
     const airborne = !isGrounded(mapId, round, p, t)
     const grounded = !airborne && !catching && p.held < 0
@@ -194,9 +197,10 @@ export function runner(scene: T.Scene, id: number) {
     dive = lerp(dive, p.slam ? 1 : 0, accent)
     const reach = p.holding >= 0 ? 1 : 0,
       struggle = p.held >= 0 && !catching ? 1 : 0
-    const coil = reach && !rescuing ? clamp(p.grip / heavyReady, 0, 1) : 0
+    const coil = reach && !rescuing ? clamp(p.gripStep / gripSteps.power, 0, 1) : 0
     const releaseTurn = p.action === 'power' ? 1.08 : p.action === 'throw' ? 0.72 : 0.28
     const straighten = p.action === 'save' && !airborne && speed < 0.08 ? Math.sin((age / 0.27) * Math.PI) : 0
+    const weightShift = grounded && p.action === 'save' ? 1 - smoothstep(age, 0.04, 0.27) : 0
     const spring = p.action === 'spring' && p.y > 0,
       tuck = clamp(p.vy / 9, 0, 1)
     const idle = grounded && !reach && !hit ? (1 - walk) * (1 - attack) * (1 - brace) * (1 - dash) : 0
@@ -207,6 +211,7 @@ export function runner(scene: T.Scene, id: number) {
         : 0
     const weight =
       (rescuing ? 1.67 : 0) +
+      0.83 * weightShift +
       style.crouch * idle +
       brake * (id === 0 && !reduce ? 1.12 : 0.44) +
       0.58 * heave +
@@ -238,7 +243,10 @@ export function runner(scene: T.Scene, id: number) {
     support = lerp(support, hipHeight, snap ? 1 : blend)
     hips.position.y = support - 0.18 * settle - 0.105 * crouch
     hips.position.x =
-      (id === 2 ? 0.07 * straighten : 0) + 0.046 * walk * Math.cos((phase - 0.34) * Math.PI) - 0.055 * coil
+      0.105 * weightShift +
+      (id === 2 ? 0.07 * straighten : 0) +
+      0.046 * walk * Math.cos((phase - 0.34) * Math.PI) -
+      0.055 * coil
     hips.rotation.x = lerp(
       hips.rotation.x,
       fall ? 1.32 + Math.min(0.9, -p.y * 0.18) : -0.66 * hit + 0.09 * walk - 0.1 * hang,
@@ -257,7 +265,9 @@ export function runner(scene: T.Scene, id: number) {
         0.23 * brake +
         0.22 * attack -
         0.24 * hang +
-        (rescuing ? 1.01 : 0) -
+        0.74 * vault +
+        0.4 * weightShift +
+        (rescuing ? 1.13 - 0.28 * tension : 0) -
         0.12 * coil +
         0.54 * dash +
         0.46 * dive +
@@ -356,8 +366,12 @@ export function runner(scene: T.Scene, id: number) {
         if (side < 0 && p.hang > timing.hang - 0.21) upper = -0.72
         fore = -0.26 - 0.85 * (1 - hang)
         spread = side < 0 && p.hang > timing.hang - 0.21 ? -0.73 : side * 0.09
-        thigh = -0.24 + 0.2 * side + 0.28 * Math.sin(clock * 4 + side) - 0.89 * (1 - hang)
-        knee = 0.65 + 0.26 * side + 0.29 * (1 - hang)
+        thigh =
+          -0.24 +
+          0.2 * side +
+          (reduce ? 0 : 0.28 * Math.sin(clock * 4 + side) * hang) -
+          (side > 0 ? 1.42 : 0.58) * vault
+        knee = 0.65 + 0.26 * side + (side > 0 ? 0.94 : 0.42) * vault
       }
       // Local action targets blend back into the current gait. Defense
       // keeps both feet planted, while a dash trails one leg behind.
@@ -378,9 +392,11 @@ export function runner(scene: T.Scene, id: number) {
       }
       if ((grounded && !hit) || landingBlend > 0) {
         const footPhase = (phase + (side < 0 ? 1 : 0)) % 2
-        const lift = stepLift(footPhase) * walk
+        const lift = stepLift(footPhase) * walk * (1 - slip) + (side < 0 ? 0.125 * weightShift : 0)
         const forward =
-          stepForward(footPhase, stepLength) * walk +
+          stepForward(footPhase, stepLength) * walk * (1 - slip) +
+          0.09 * slip +
+          side * (0.16 * tension + 0.12 * weightShift) +
           side * (style.stagger * 0.74 * idle + 0.12 * coil + 0.12 * heave + 0.2 * brace - 0.39 * dash)
         const width = side * (style.width * 0.38 + 0.068 * heave + 0.11 * brace + 0.08 * impact)
         const toe = lift * (1.45 - 1.8 * (footPhase - 0.68))
@@ -431,14 +447,13 @@ export function runner(scene: T.Scene, id: number) {
       if ((catching && (side > 0 || p.hang <= timing.hang - 0.21)) || held) {
         const edge = catching || rescuing
         const contact = catching ? p : held!
-        const x = edge ? contact.edgeX : contact.x - p.dx * 0.22
-        const z = edge ? contact.edgeZ : contact.z - p.dz * 0.22
+        const hand = edge ? edgeHand(mapId, round, t, contact, catching ? side : -side) : undefined
         const y = edge ? contact.edgeY + (rescuing ? 0.16 : 0.045) : contact.y + 1.53
         touch(
           l,
-          x + side * p.dz * 0.27,
+          hand?.x ?? contact.x - p.dx * 0.22 + side * p.dz * 0.27,
           y,
-          z - side * p.dx * 0.27,
+          hand?.z ?? contact.z - p.dz * 0.22 - side * p.dx * 0.27,
           catching ? smoothstep(hang, 0.13, 0.55) : 1,
         )
       }
@@ -506,24 +521,32 @@ export function runner(scene: T.Scene, id: number) {
       ready = false
     if (p.hang > 0) {
       progress = p.hang / timing.hang
-      if (me) hint = bindings.jump + ' ↑'
+      if (me) hint = p.held >= 0 ? 'Hilfe!' : bindings.jump + ' ↑'
     } else if (p.held >= 0) {
-      progress = p.grip / timing.hold
-      ready = !p.tried && p.grip >= escapeStart && p.grip <= escapeEnd
-      if (me) hint = ready ? bindings.jump + ' · Befreien' : p.grip < escapeStart ? 'Bereitmachen' : 'Gepackt'
+      progress = p.gripStep / gripSteps.release
+      ready = !p.tried && canEscape(p.gripStep)
+      if (me)
+        hint = ready
+          ? bindings.jump + ' · Befreien'
+          : p.gripStep < gripSteps.start
+            ? 'Bereitmachen'
+            : 'Gepackt'
     } else if (reach) {
-      progress = rescuing ? p.pull / timing.pull : p.grip / heavyReady
-      ready = !rescuing && p.grip >= throwReady
+      progress = rescuing ? p.pull / timing.pull : p.gripStep / gripSteps.power
+      ready = !rescuing && p.gripStep >= gripSteps.throw
       if (me)
         hint = rescuing
           ? 'Zurückziehen'
-          : p.grip >= heavyReady
+          : p.gripStep >= gripSteps.power
             ? bindings.push + ' · Kraftwurf'
             : ready
               ? bindings.push + ' · Wurf'
               : 'Ausholen'
     } else if (p.parry > 0) {
       hint = 'Parade'
+      ready = true
+    } else if (p.protectedAt >= 0 && t - p.protectedAt < 0.68) {
+      hint = 'Geschützt!'
       ready = true
     } else if (p.slam) {
       hint = 'Aufprall'
@@ -534,7 +557,7 @@ export function runner(scene: T.Scene, id: number) {
           combo: 'Doppelt!',
           power: 'Kraftwurf!',
           free: 'Befreit!',
-          save: 'Gerettet!',
+          save: p.assisted ? 'Zusammen gerettet!' : 'Gerettet!',
           slam: 'Aufprall!',
         } as Record<string, string>
       )[p.action]

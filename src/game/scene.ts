@@ -5,7 +5,8 @@ import { groundHeight, isGrounded, surfacesFor } from './rounds'
 import { rings } from './rings'
 import { target, player, names, colors, type State } from './arena'
 import { rooftop } from './roof'
-import { debris } from './effects'
+import { debris, splashes } from './effects'
+import type { Reaction } from './arena'
 import { mapView } from './map-view'
 
 import { harbour } from './harbour'
@@ -67,6 +68,7 @@ export function createScene() {
   const roof = rooftop(originalRoof),
     drawMap = mapView(stage),
     fx = debris(stage),
+    water = splashes(stage),
     cues = rings(stage)
   const actors = [0, 1, 2, 3].map((id) => runner(scene, id))
   const models = names.map((n, i) => Object.assign(player(i, n), { alive: true }))
@@ -97,7 +99,8 @@ export function createScene() {
   ) {
     const awards = s?.phase === 'end',
       lobby = s?.phase === 'lobby'
-    const lineup = awards || lobby ? s!.players.map((p) => p.id) : selection ? [0, 1, 2, 3] : [skin]
+    const roster = s?.result?.players ?? s?.players ?? []
+    const lineup = awards || lobby ? roster.map((p) => p.id) : selection ? [0, 1, 2, 3] : [skin]
     const mode = awards ? 'end' : lobby ? 'lobby' : selection ? 'selection' : 'menu'
     const switched = previousMode !== mode
     if (switched) {
@@ -134,7 +137,7 @@ export function createScene() {
       const p = models[i]
       p.x = (j - (lineup.length - 1) / 2) * 1.87
       p.z = group && selected && !awards ? 0.48 : 0
-      const win = awards && s!.winner === i
+      const win = awards && s.result?.winner === i
       const rise = awards ? (win ? 0.97 : 0.17) : selected ? 0.22 : 0.08
       base.position.set(p.x, rise / 2, p.z)
       base.scale.y = rise
@@ -162,7 +165,7 @@ export function createScene() {
       actor.display(
         base.visible ? rise : 0,
         group || !!lobby,
-        awards || lobby ? s!.players[j].name : names[i],
+        awards || lobby ? roster[j].name : names[i],
         camera,
       )
     }
@@ -258,7 +261,9 @@ export function createScene() {
       ) -
         cy) *
       follow
-    const sin = elevated ? 0.79 : 0.69,
+    // At the quay the near crossing would mask the water six metres below.
+    // Frame the channel from above without tracking a falling runner vertically.
+    const sin = s.mapId === 'frachtkai' ? T.MathUtils.lerp(0.845, 0.69, focus) : elevated ? 0.79 : 0.69,
       cos = Math.sqrt(1 - sin * sin)
     const tan = Math.tan((camera.fov * Math.PI) / 360)
     const focusZ = cz + zoom * 0.034
@@ -323,8 +328,9 @@ export function createScene() {
     originalRoof.visible = original
     if (original) roof(t, delta, reduce, bounce, s.round)
     drawMap(s.mapId, t, reduce, camera.position, active)
-    cues(s, t, reduce, reset)
-    fx.draw(delta, reset || reduce)
+    cues.draw(s, t, reduce, reset, delta)
+    fx.draw(delta, reset)
+    water.draw(delta, low, reduce)
     const me = s.players.find((p) => p.id === id)
     const aim =
       me?.alive &&
@@ -370,6 +376,16 @@ export function createScene() {
   }
   return {
     draw,
+    reaction(e: Reaction, reduce: boolean) {
+      if (e.kind === 'splash') water.start(e)
+      if (e.kind === 'cover') cues.block(e.id, e.x, e.z)
+      if (e.kind === 'catch' && snapshot?.mapId === 'baustellendach')
+        fx.burst(e.x, 0, e.z, 'grit', -e.dx, -e.dz, reduce || low)
+    },
+    clearReactions() {
+      water.clear()
+      fx.draw(0, true)
+    },
     terrace,
     quality,
     framing: () => ({

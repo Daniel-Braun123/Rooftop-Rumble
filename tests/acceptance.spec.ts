@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 import { mapIds } from '../src/game/maps'
 import { collapseTimes } from '../src/game/rounds'
 import { PNG } from 'pngjs'
-const folder = 'artifacts/spieltest-2/'
+const folder = 'artifacts/spieltest-3/'
 const state = (p: Page) => p.evaluate(() => (window as any).__THREE_GAME_DIAGNOSTICS__.state)
 const playing = (p: Page) =>
   p.waitForFunction(() => (window as any).__THREE_GAME_DIAGNOSTICS__.state?.phase === 'play')
@@ -45,7 +45,12 @@ test('Zehn Wechsel, alle Karten, Grafik und erneuter Beitritt', async ({ page })
   await expect(page.locator('#quality')).toHaveValue('low')
   await expect(page.locator('#volume')).toHaveValue('24')
   await page.keyboard.press('Escape')
-  await expect(page.locator('#map option')).toHaveText(['Zufall', 'Baustellendach', 'Frachtkai', 'Radarstation'])
+  await expect(page.locator('#map option')).toHaveText([
+    'Zufall',
+    'Baustellendach',
+    'Frachtkai',
+    'Radarstation',
+  ])
   const memory = []
   for (let i = 0; i < 11; i++) {
     const id = mapIds[i % mapIds.length]
@@ -193,6 +198,91 @@ test('Fehlversuche und gemeinsame Abklingzeit über echte Tasten', async ({ page
     await a.waitForTimeout(680)
     expect((await state(a)).players[0].holding).toBe(1)
     await a.keyboard.up('e')
+  } finally {
+    await b.close()
+  }
+})
+
+import { writeFileSync } from 'node:fs'
+import { decode } from '../src/game/wire'
+test('Nutzbares Befreiungsfenster mit 50 ms pro Richtung', async ({ page: a, browser, baseURL }) => {
+  const b = await browser.newPage()
+  const trials = []
+  let start = 0,
+    step = 0
+  try {
+    await b.routeWebSocket('**/game', (ws) => {
+      const server = ws.connectToServer()
+      ws.onMessage((data) => setTimeout(() => server.send(data), 50))
+      server.onMessage((data) => {
+        const packet = JSON.parse(data.toString())
+        if (packet.state) {
+          const guest = decode(packet.state).players[1]
+          if (!start && guest?.held === 0 && guest.gripStep >= 15 && guest.gripStep <= 33) {
+            start = Date.now()
+            step = guest.gripStep
+          }
+        }
+        setTimeout(() => ws.send(data), 50)
+      })
+    })
+    await Promise.all([a.goto('/'), b.goto(baseURL!)])
+    await pair(a, b)
+    await b.evaluate(() => {
+      const w = window as any
+      const hud = document.getElementById('actions')!
+      new MutationObserver(() => {
+        if (hud.textContent?.includes('Jetzt befreien!')) w.promptStart = Date.now()
+        else if (w.promptStart && !w.promptEnd) w.promptEnd = Date.now()
+      }).observe(hud, { childList: true })
+      addEventListener('keydown', (e) => {
+        if (e.code === 'Space') w.pressTime = Date.now()
+      })
+    })
+    for (const ms of [-1, 65, 125, 155, 180, 240]) {
+      start = step = 0
+      await b.evaluate(() => {
+        const w = window as any
+        w.promptStart = w.promptEnd = w.pressTime = 0
+      })
+      if (ms === -1) await meet(a, b)
+      else await a.keyboard.down('e')
+      await b.waitForFunction(
+        (ms) => !!(window as any).promptStart && Date.now() - (window as any).promptStart >= ms,
+        ms,
+        { timeout: 3500 },
+      )
+      if (ms >= 0) await b.keyboard.press('Space')
+      await b.waitForFunction(() => !!(window as any).promptEnd)
+      await b.waitForTimeout(140)
+      const timing = await b.evaluate(() => {
+        const {
+          promptStart,
+          promptEnd,
+          pressTime,
+          __THREE_GAME_DIAGNOSTICS__: { state },
+        } = window as any
+        return {
+          promptStart,
+          visible: promptEnd - promptStart,
+          pressed: pressTime ? pressTime - promptStart : null,
+          held: state.players[1].held,
+          tried: state.players[1].tried,
+          success: state.players[1].held === -1 && state.players[1].action === 'free',
+        }
+      })
+      trials.push({
+        firstStep: step,
+        estimatedUsableMs: Math.round(start + ((33 - step) * 1000) / 60 - 50 - timing.promptStart),
+        ...timing,
+      })
+      await a.keyboard.up('e')
+      await a.waitForTimeout(940)
+    }
+    writeFileSync(folder + 'latenz.json', JSON.stringify(trials, null, 2))
+    expect(trials[1].success).toBe(true)
+    expect(trials.at(-1)?.success).toBe(false)
+    expect(trials.at(-1)?.tried).toBe(true)
   } finally {
     await b.close()
   }

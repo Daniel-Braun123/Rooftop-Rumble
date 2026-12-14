@@ -51,7 +51,7 @@ test('Vier getrennte Sitzungen, drei Runden und Revanche', async ({ browser, bas
       await p.click('#ready')
     })
     await expect(host.locator('#ready')).toHaveText('Partie starten')
-    await host.screenshot({ path: 'artifacts/spieltest-2/lobby.png' })
+    await host.screenshot({ path: 'artifacts/spieltest-3/lobby.png' })
     expect(new Set(PNG.sync.read(await host.locator('canvas').screenshot()).data).size).toBeGreaterThan(90)
     await host.click('#ready')
     for (let r = 1; r <= 3; r++) {
@@ -74,7 +74,7 @@ test('Vier getrennte Sitzungen, drei Runden und Revanche', async ({ browser, bas
         await expect(p.locator('#scores .won')).toHaveCount(r)
       })
     }
-    await host.screenshot({ path: 'artifacts/spieltest-2/victory.png' })
+    await host.screenshot({ path: 'artifacts/spieltest-3/victory.png' })
     expect(new Set(PNG.sync.read(await host.locator('canvas').screenshot()).data).size).toBeGreaterThan(90)
     await pages[2].reload()
     await phase(pages[2], 'end')

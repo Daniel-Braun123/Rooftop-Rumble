@@ -2,6 +2,7 @@ import { defineConfig } from '@playwright/test'
 const testURL = 'http://127.0.0.1:5195'
 export default defineConfig({
   testDir: './tests',
+  outputDir: 'artifacts/spieltest-3/playwright',
   testMatch: '**/*.spec.ts',
   workers: 1,
   timeout: 95000,

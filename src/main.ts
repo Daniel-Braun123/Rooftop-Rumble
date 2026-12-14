@@ -22,13 +22,11 @@ import { mapIds, newMaps } from './game/maps'
 import {
   colors,
   names,
-  heavyReady,
+  gripSteps,
   dashCooldown,
   slamCooldown,
   target,
-  escapeStart,
-  escapeEnd,
-  throwReady,
+  canEscape,
   empty,
   type State,
 } from './game/arena.ts'
@@ -204,7 +202,17 @@ function settings() {
 }
 $('settings').onclick = settings
 $('help').onclick = () => {
-  pref.tips = '1'
+  const arena = state && state.phase !== 'lobby' ? state.mapId : map.value
+  const advice = mapIds
+    .filter((id) => !arena || arena === 'random' || id === arena)
+    .map((id) =>
+      id === 'baustellendach'
+        ? 'Baustellendach · Links federt das Sprungtuch, rechts hebt dich der Lüfter an.'
+        : id === 'radar'
+          ? 'Radarstation · Stell dich vom Zentrum aus hinter einen Schaltschrank. Die Welle endet an der Vorderseite. Im Freien helfen Sprung und Parade.'
+          : newMaps[id].title + ' · ' + newMaps[id].hint,
+    )
+    .join('</p><p>')
   open(
     'Steuerung',
     '<p>Bleib als Letzter auf dem Dach. Wer zuerst drei Runden gewinnt, holt den Sieg.</p>' +
@@ -222,7 +230,9 @@ $('help').onclick = () => {
       key('jump') +
       '. Halte im Fall ' +
       key('grab') +
-      ', um dich an der Kante festzuklammern. Greif einen hängenden Spieler und geh rückwärts, um ihn zu retten.</p><p>Die schraffierten Platten fallen nach zwei Sekunden. Links federt das Sprungtuch, rechts hebt dich die Lüftung an.</p>',
+      ', um dich an der Kante festzuklammern. Greif einen hängenden Spieler und geh rückwärts, um ihn zu retten.</p><p>Die schraffierten Platten fallen nach zwei Sekunden.</p><p>' +
+      advice +
+      '</p>',
   )
 }
 let skin = Number(pref.skin || 0),
@@ -354,6 +364,8 @@ $('exit').onclick = () => {
   }
 }
 function home() {
+  view?.clearReactions()
+  dockTime = 0
   state = undefined
   id = -1
   delete sessionStorage.session
@@ -411,6 +423,7 @@ function connect() {
       return
     }
     if (msg.key) {
+      state = undefined
       pending = ''
       id = msg.id
       lan = msg.lan
@@ -437,7 +450,9 @@ function lobby(s: State) {
   url.searchParams.set('room', s.code)
   const shareable = !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
   $('lobby').innerHTML =
-    '<h2>Lobby</h2><div class="row"><div class="roomcode">' +
+    '<h2>Lobby</h2>' +
+    (s.notice ? '<p>' + s.notice + '</p>' : '') +
+    '<div class="row"><div class="roomcode">' +
     s.code +
     '</div><button class="chip" id="copy">' +
     icon('copy') +
@@ -496,9 +511,27 @@ function lobby(s: State) {
     }
   }
 }
+let dockTime = 0
 function update(s: State) {
   const old = state
   state = s
+  if (!old || old.code !== s.code || old.round !== s.round || s.time < old.time || s.phase === 'lobby') {
+    view?.clearReactions()
+    dockTime = 0
+  } else {
+    const seen = old.events.at(-1)?.seq ?? 0
+    for (const e of s.events) {
+      if (e.seq <= seen) continue
+      view?.reaction(e, reduce)
+      actionSound(e.kind)
+      if (e.kind === 'splash') dockTime = 0.84
+    }
+  }
+  const paused = s.pause !== undefined
+  if (paused || s.phase === 'lobby') {
+    keys.clear()
+    view?.clearIntent()
+  }
   audioTransition(s, old)
   const game = s.phase !== 'lobby'
   $('exit').hidden = false
@@ -525,7 +558,12 @@ function update(s: State) {
     if (prev && p.flash > 0 && (p.flash > prev.flash || p.action !== prev.action)) {
       const hit = ['hit', 'power', 'counter', 'slam', 'throw', 'out'].includes(p.action)
       if (hit && p.id === id) view.impact()
-      if (p.action !== 'hit' || !['throw', 'power'].includes(p.impact)) actionSound(p.action)
+      if (
+        !['catch', 'save'].includes(p.action) &&
+        !(p.action === 'out' && s.mapId === 'frachtkai') &&
+        (p.action !== 'hit' || !['throw', 'power'].includes(p.impact))
+      )
+        actionSound(p.action)
     }
     if (p.id === id && prev && prev.vy < -4 && isGrounded(s.mapId, s.round, p, s.time)) noise(0.09, 760, 0.3)
   }
@@ -549,7 +587,7 @@ function update(s: State) {
   $('repeat').hidden = !(s.training && (s.phase === 'play' || s.phase === 'score'))
   $('retry').hidden = !(s.training && !me.alive && s.phase === 'play')
   const combat = $('combat')
-  combat.hidden = !me.alive || s.phase !== 'play'
+  combat.hidden = paused || !me.alive || s.phase !== 'play'
   const ability = (name: string, remaining: number, total: number) =>
     '<div class="ability' +
     (remaining > 0 ? ' spent' : '') +
@@ -566,16 +604,17 @@ function update(s: State) {
     combat.dataset.bars = bars
   }
   $('time').textContent = '0' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
-  const scores = s.players
+  const roster = s.result?.players ?? s.players
+  const scores = roster
     .map(
       (p) =>
         '<div style="opacity:' +
-        (p.alive ? 1 : 0.5) +
+        (s.result || ('alive' in p && p.alive) ? 1 : 0.5) +
         '"><b style="background:' +
         colors[p.id] +
         '"></b><span>' +
         p.name +
-        (p.id === id ? ' · DU' : '') +
+        (p.id === id && (!s.result || me.participant) ? ' · DU' : '') +
         '</span>' +
         '<i class="won"></i>'.repeat(p.score) +
         '<i></i>'.repeat(3 - p.score) +
@@ -584,7 +623,12 @@ function update(s: State) {
     .join('')
   if ($('scores').innerHTML !== scores) $('scores').innerHTML = scores
   const pulse = pulseAt(s.round, s.time, s.mapId)
-  const warning = pulse && pulse.age < 0 ? 'Druckwelle · Springen!' : collapseWarning(s.mapId, s.time)
+  const warning =
+    pulse && pulse.age < 0
+      ? mapId === 'radar'
+        ? 'Druckwelle · Deckung oder Sprung!'
+        : 'Druckwelle · Springen!'
+      : collapseWarning(s.mapId, s.time)
   if (s.phase === 'play' && warning && warning !== $('warning').textContent) warningSound()
   $('warning').textContent = s.phase === 'play' ? warning : ''
   const keysText = (...ks: string[]) => '<kbd>' + ks.map(key).join(' ') + '</kbd>'
@@ -638,30 +682,36 @@ function update(s: State) {
             )[me.impact]
           : 'Halt verloren'
     hint = (reason || 'Ausgeschieden') + ' · Nächste Runde bist du wieder dabei'
-  } else if (me.hang > 0) hint = keysText('jump') + ' Hochziehen!'
+  } else if (me.hang > 0) hint = me.held >= 0 ? 'Du wirst hochgezogen!' : keysText('jump') + ' Hochziehen!'
   else if (me.held >= 0)
     hint = me.tried
       ? 'Gepackt!'
-      : me.grip < escapeStart
+      : me.gripStep < gripSteps.start
         ? 'Gleich befreien …'
-        : me.grip <= escapeEnd
+        : canEscape(me.gripStep)
           ? keysText('jump') + ' Jetzt befreien!'
           : 'Festgehalten'
   else if (me.holding >= 0)
     hint = s.players.some((q) => q.id === me.holding && q.hang > 0)
       ? 'Rückwärts gehen zum Retten'
-      : me.grip >= heavyReady
+      : me.gripStep >= gripSteps.power
         ? keysText('push') + ' Kraftwurf!'
-        : me.grip >= throwReady
+        : me.gripStep >= gripSteps.throw
           ? keysText('push') + ' Werfen! ' + keysText('grab') + ' für Kraftwurf halten'
           : 'Halten …'
   if (s.training && pref.tips === '0' && me.alive) hint = ''
   if (s.phase === 'count')
     hint = 'Bleib oben. Halte ' + keysText('grab') + ' zum Greifen. Mit ' + keysText('push') + ' wirfst du.'
+  const waiting = 'Warte auf Rückkehr · ' + Math.ceil(s.pause ?? 0) + ' s'
+  if (s.phase === 'end') hint = me.participant ? '' : 'Bei der nächsten Partie bist du dabei'
+  if (paused) hint = 'Raumleitung · ' + s.players.find((p) => p.id === s.host)?.name
   $('actions').hidden = !hint
   if ($('actions').innerHTML !== hint) $('actions').innerHTML = hint
   const message = $('message')
-  if (s.phase === 'count')
+  if (paused && s.phase !== 'score')
+    message.innerHTML =
+      '<article><h2>Warte auf Rückkehr</h2><p>Noch ' + Math.ceil(s.pause!) + ' s reserviert</p></article>'
+  else if (s.phase === 'count')
     message.innerHTML =
       '<div class="intro"><small>' +
       title +
@@ -672,7 +722,7 @@ function update(s: State) {
       '</span></div>'
   else if (s.phase === 'play') message.innerHTML = s.time < 0.52 ? '<div class="go">Los!</div>' : ''
   else {
-    const win = s.players.find((p) => p.id === s.winner)
+    const win = roster.find((p) => p.id === s.result?.winner)
     message.innerHTML =
       '<article><span>' +
       (s.phase === 'end' ? 'Gesamtsieg' : 'Runde ' + s.round) +
@@ -685,7 +735,9 @@ function update(s: State) {
         ? id === s.host
           ? '<button id="again" class="plain">' + icon('again') + ' Revanche</button>'
           : 'Warte auf die Raumleitung'
-        : 'Nächste Runde in ' + Math.ceil(s.wait) + ' s') +
+        : paused
+          ? waiting
+          : 'Nächste Runde in ' + Math.ceil(s.wait) + ' s') +
       '</article>'
     if (s.phase === 'end') {
       message
@@ -700,7 +752,7 @@ function update(s: State) {
   }
 }
 function input(edge = '') {
-  if (state?.phase !== 'play') return
+  if (state?.phase !== 'play' || state.pause !== undefined) return
   const held = (direction: string) => {
     const arrow = availableArrow(direction)
     return Number(keys.has(bindings[direction]) || (arrow !== undefined && keys.has(arrow)))
@@ -759,6 +811,7 @@ window.addEventListener('keydown', (e) => {
   if (
     !state ||
     (!Object.values(bindings).includes(e.code) && !arrowSymbols[e.code] && e.code !== 'ShiftRight') ||
+    state.pause !== undefined ||
     !['play', 'count'].includes(state.phase)
   )
     return
@@ -870,14 +923,23 @@ function animate(now: number) {
             p.hang,
         ),
     ].join('\n')
-  if (!state || state.phase === 'lobby' || state.phase === 'end')
+  dockTime = Math.max(0, dockTime - delta)
+  $('message').classList.toggle('dock', dockTime > 0 && state?.phase === 'score')
+  if (!state || state.phase === 'lobby' || (state.phase === 'end' && dockTime <= 0))
     view?.terrace(state, id, skin, !!(modal.open && $('setup')), delta, clock, reduce)
   else if (view)
-    view.draw(frozen ?? state, id, frozen ? 0 : delta, frozen ? freezeClock : clock, reduce, {
-      jump: key('jump'),
-      grab: key('grab'),
-      push: key('push'),
-    })
+    view.draw(
+      frozen ?? state,
+      id,
+      frozen || state.pause !== undefined ? 0 : delta,
+      frozen ? freezeClock : clock,
+      reduce,
+      {
+        jump: key('jump'),
+        grab: key('grab'),
+        push: key('push'),
+      },
+    )
   requestAnimationFrame(animate)
 }
 requestAnimationFrame(animate)

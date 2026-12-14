@@ -144,8 +144,13 @@ export function hitsCover(covers: Cover[], x: number, z: number, y: number) {
 }
 
 export function coverBetween(covers: Cover[], x: number, z: number, toX: number, toZ: number, y: number) {
-  return covers.some((c) => {
-    if (y < c.y || y > c.y + c.height) return false
+  return coverEntry(covers, x, z, toX, toZ, y) !== Infinity
+}
+
+export function coverEntry(covers: Cover[], x: number, z: number, toX: number, toZ: number, y: number) {
+  let first = Infinity
+  next: for (const c of covers) {
+    if (y < c.y || y > c.y + c.height) continue
     // Clip the contact ray to both horizontal bounds of the cover.
     let enter = 0
     let exit = 1
@@ -154,15 +159,16 @@ export function coverBetween(covers: Cover[], x: number, z: number, toX: number,
       [z, toZ, c.z, c.d / 2],
     ]) {
       if (from === to) {
-        if (Math.abs(from - center) > half) return false
+        if (Math.abs(from - center) > half) continue next
         continue
       }
       const a = (center - half - from) / (to - from)
       const b = (center + half - from) / (to - from)
       enter = Math.max(enter, Math.min(a, b))
       exit = Math.min(exit, Math.max(a, b))
-      if (enter > exit) return false
+      if (enter > exit) continue next
     }
-    return true
-  })
+    first = Math.min(first, enter)
+  }
+  return first
 }

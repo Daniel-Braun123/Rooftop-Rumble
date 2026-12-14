@@ -1,12 +1,14 @@
 export const colors = ['#21dece', '#ff712e', '#fff1cf', '#bd8aff']
 export const names = ['Mika', 'Juno', 'Bo', 'Lou']
-import { inside, surfaceHeight, coverBetween, hitsCover, mapIds, type MapId } from './maps.ts'
+import { inside, surfaceHeight, coverBetween, coverEntry, hitsCover, mapIds, type MapId } from './maps.ts'
 import { routeTo } from './navigation.ts'
 import {
   waves,
   layout,
   floor,
   pulseAt,
+  pulseHalfWidth,
+  waterLevel,
   duration,
   spawnsFor,
   surfacesFor,
@@ -17,10 +19,9 @@ import {
 } from './rounds.ts'
 export { floor, waves }
 export const tiles = layout(1)
-export const dt = 1 / 60
-export const escapeStart = 0.25,
-  escapeEnd = 0.55,
-  throwReady = 0.6
+const hz = 60
+export const dt = 1 / hz
+const firstStep = (seconds: number) => Math.ceil(seconds * hz)
 export const timing = {
   grace: 0.09,
   buffer: 0.12,
@@ -31,6 +32,14 @@ export const timing = {
   climb: 0.45,
   parry: 0.29,
 }
+export const gripSteps = {
+  start: firstStep(0.25),
+  end: Math.floor(0.55 * hz),
+  throw: firstStep(0.6),
+  power: firstStep(1.04),
+  release: firstStep(timing.hold),
+}
+export const canEscape = (step: number) => step >= gripSteps.start && step <= gripSteps.end
 export const empty = () => ({ x: 0, z: 0, jump: false, push: false, grab: false })
 export type Input = ReturnType<typeof empty> & {
   dodge?: boolean
@@ -65,6 +74,7 @@ export function player(id: number, name: string, bot = false) {
     ready: bot,
     score: 0,
     alive: false,
+    participant: false,
     x: 0,
     z: 0,
     y: 0,
@@ -78,6 +88,7 @@ export function player(id: number, name: string, bot = false) {
     cd: 0,
     hang: 0,
     climb: 0,
+    assisted: false,
     climbX: 0,
     climbZ: 0,
     climbY: 0,
@@ -86,7 +97,8 @@ export function player(id: number, name: string, bot = false) {
     edgeY: 0,
     holding: -1,
     held: -1,
-    grip: 0,
+    gripStep: 0,
+    grip: 0, // seconds for legacy diagnostics
     pull: 0,
     tried: false,
     grabs: 0,
@@ -106,6 +118,7 @@ export function player(id: number, name: string, bot = false) {
     impulse: 0,
     chain: false,
     lastWave: 0,
+    protectedAt: -1,
     kos: 0,
     groundGrace: 0,
     jumpBuffer: 0,
@@ -113,12 +126,36 @@ export function player(id: number, name: string, bot = false) {
   }
 }
 export type Player = ReturnType<typeof player>
+export type Reaction = {
+  seq: number
+  id: number
+  kind: 'splash' | 'cover' | 'catch' | 'assist' | 'save'
+  x: number
+  z: number
+  dx: number
+  dz: number
+}
+function react(s: State, p: Player, kind: Reaction['kind'], x: number, z: number, dx = p.dx, dz = p.dz) {
+  // Up to four contacts per step. A retried training round clears the log.
+  const seq = Math.max(Math.round(s.time * hz) * 8, (s.events.at(-1)?.seq ?? 0) + 1)
+  s.events.push({ seq, kind, id: p.id, x, z, dx, dz })
+  if (s.events.length > 8) s.events.shift()
+}
+export type Result = Readonly<{
+  winner: number
+  highlight: string
+  players: readonly Readonly<Pick<Player, 'id' | 'name' | 'score'>>[]
+}>
 export type State = {
+  events: Reaction[]
+  result?: Result
   code: string
   host: number
   phase: 'lobby' | 'count' | 'play' | 'score' | 'end'
   time: number
   wait: number
+  pause?: number
+  notice?: string
   round: number
   mapId: MapId
   players: Player[]
@@ -137,6 +174,7 @@ export const room = (code: string, host: number, training = false): State => ({
   round: 0,
   mapId: 'baustellendach',
   players: [],
+  events: [],
   winner: -1,
   training,
   level: 'normal',
@@ -194,6 +232,7 @@ function act(p: Player, name: string) {
   p.flash = 0.27
 }
 export function resetRound(s: State, random = Math.random) {
+  if (!s.training && s.players.filter((p) => p.online).length < 2) return
   const mapId =
     s.training && s.selected && mapIds.includes(s.selected)
       ? s.selected
@@ -201,6 +240,11 @@ export function resetRound(s: State, random = Math.random) {
   initializeRound(s, mapId)
 }
 export function initializeRound(s: State, mapId: MapId) {
+  if (!s.training && s.players.filter((p) => p.online).length < 2) return
+  delete s.notice
+  delete s.pause
+  delete s.result
+  s.events = []
   s.round++
   s.mapId = mapId
   s.wait = 3
@@ -215,6 +259,7 @@ export function initializeRound(s: State, mapId: MapId) {
       online: p.online,
       score: p.score,
       alive: p.online,
+      participant: p.online,
       x,
       z,
       dx: -x / Math.hypot(x, z),
@@ -226,17 +271,16 @@ export function release(s: State, p: Player) {
   const q = s.players.find((v) => v.id === (p.held >= 0 ? p.held : p.holding))
   if (q) {
     q.held = q.holding = -1
-    q.grip = q.pull = q.throwBuffer = 0
+    q.gripStep = q.grip = q.pull = q.throwBuffer = 0
     q.cd = Math.max(q.cd, 0.2)
   }
   p.held = p.holding = -1
-  p.grip = p.pull = 0
+  p.gripStep = p.grip = p.pull = 0
   p.throwBuffer = 0
   p.cd = Math.max(p.cd, 0.2)
 }
 export const dashCooldown = 1.8
 export const slamCooldown = 2.3
-export const heavyReady = 1.04
 export const slamRadius = 3.15
 // Resolve defense before attacks so a simultaneous parry never depends on seat order.
 function defense(p: Player, a: Input, s: State) {
@@ -305,7 +349,7 @@ function reflect(p: Player, q: Player) {
 }
 function strike(p: Player, q: Player, throwing: boolean, charge = 0) {
   if (!throwing && reflect(p, q)) return
-  const heavy = charge >= heavyReady
+  const heavy = charge >= gripSteps.power
   const combo = !throwing && p.follow > 0 && p.comboTarget === q.id
   const force = throwing ? (heavy ? 12.1 : 9.45) : combo ? 10.9 : 8.35
   const duration = throwing ? (heavy ? 0.62 : 0.51) : combo ? 0.42 : 0.255
@@ -356,10 +400,15 @@ function hazards(s: State, live: Player[]) {
   const wave = pulseAt(s.round, s.time, s.mapId)
   if (!wave || wave.age < 0) return
   for (const p of live) {
-    if (p.lastWave === wave.at || Math.abs(Math.hypot(p.x, p.z) - wave.radius) > 0.39) continue
+    if (p.lastWave === wave.at || Math.abs(Math.hypot(p.x, p.z) - wave.radius) > pulseHalfWidth) continue
     p.lastWave = wave.at
     if (p.y > 0.4 || p.y < 0 || p.guard > 0 || p.parry > 0 || p.climb > 0) continue
-    if (coverBetween(coversFor(s.mapId), 0, 0, p.x, p.z, p.y + 0.25)) continue
+    const entry = coverEntry(coversFor(s.mapId), 0, 0, p.x, p.z, p.y + 0.25)
+    if (entry !== Infinity) {
+      p.protectedAt = s.time
+      react(s, p, 'cover', entry * p.x, entry * p.z)
+      continue
+    }
     if (p.held >= 0 || p.holding >= 0) release(s, p)
     const center = Math.hypot(p.x, p.z) < 0.05
     launch(p, center ? p.dx : p.x, center ? p.dz : p.z, 10.8, 4, 0.38, -1, 'pulse')
@@ -428,6 +477,23 @@ function catchEdge(p: Player, s: State) {
   p.y = ey - 1.32
   p.vx = p.vy = p.vz = p.stun = 0
   act(p, 'catch')
+  const hand = edgeHand(s.mapId, s.round, s.time, p, 1)
+  react(s, p, 'catch', hand.x, hand.z)
+}
+// A corner can be narrower than the normal distance between hands.
+// Keep the contact and its debris on the same surviving lip.
+export function edgeHand(map: MapId, round: number, time: number, p: Player, side: number) {
+  const x = p.edgeX + 0.27 * side * p.dz,
+    z = p.edgeZ - 0.27 * side * p.dx
+  if (groundHeight(map, round, x, z, time, p.edgeY + 0.008) === p.edgeY) return { x, z }
+  const slab = surfacesFor(map, round).find(
+    (v) => v.at > time && v.y === p.edgeY && inside(v, p.edgeX, p.edgeZ),
+  )
+  if (!slab) return { x: p.edgeX, z: p.edgeZ }
+  return {
+    x: clamp(x, slab.x - slab.w / 2 + 0.02, slab.x + slab.w / 2 - 0.02),
+    z: clamp(z, slab.z - slab.d / 2 + 0.02, slab.z + slab.d / 2 - 0.02),
+  }
 }
 // Choose a safe landing on the lip, sliding sideways if the centre is occupied.
 function beginClimb(p: Player, s: State, helper?: Player) {
@@ -453,6 +519,7 @@ function beginClimb(p: Player, s: State, helper?: Player) {
     p.climbZ = z
     p.climbY = y
     p.climb = timing.climb
+    p.assisted = !!helper
     return true
   }
   return false
@@ -500,6 +567,7 @@ function move(p: Player, input: Input, s: State) {
     p.y = p.edgeY - 1.32 * Math.max(0, p.climb / timing.climb)
     if (!edgeExists()) {
       p.climb = 0
+      p.assisted = false
       p.vy = -2
       return
     }
@@ -515,6 +583,7 @@ function move(p: Player, input: Input, s: State) {
       p.guard = 0.45
       p.grabs++
       act(p, 'save')
+      react(s, p, p.assisted ? 'assist' : 'save', p.x, p.z)
     }
     return
   }
@@ -673,7 +742,7 @@ function ai(p: Player, s: State): Input {
   }
   if (p.held >= 0) {
     input.jump =
-      p.grip > (s.level === 'hard' ? 0.28 : 0.34 + 0.03 * p.id) &&
+      p.gripStep > Math.floor(hz * (s.level === 'hard' ? 0.28 : 0.34 + 0.03 * p.id)) &&
       (Math.floor(t) + p.id + s.round) % (s.level === 'easy' ? 6 : s.level === 'hard' ? 2 : 3) === 0
     return input
   }
@@ -755,7 +824,7 @@ function ai(p: Player, s: State): Input {
       z = p.dz
       pace = 0.23
     } else pace = best < 1.6 ? 0.04 : 0.74
-    input.push = p.grip > (best < 4 ? 0.76 : beat % 2 ? 1.13 : 0.92)
+    input.push = p.gripStep > Math.floor(hz * (best < 4 ? 0.76 : beat % 2 ? 1.13 : 0.92))
   } else if (!floor(p.x, p.z, t + 1.6, s.round)) {
     const safe = layout(s.round)
       .filter((tile) => tile.at > t + 2)
@@ -926,12 +995,14 @@ function processActions(s: State, live: Player[], inputs: Map<number, Input>) {
     if (p.holding >= 0) {
       const q = live.find((v) => v.id === p.holding)
       // F and the following E release may arrive before the same 60 Hz step.
-      const releasedAfterThrow = a.push && a.grabbedAtPush && p.grip + dt >= throwReady && q && !q.hang
+      const releasedAfterThrow =
+        a.push && a.grabbedAtPush && p.gripStep + 1 >= gripSteps.throw && q && !q.hang
       if (!q || (!a.grab && !releasedAfterThrow) || p.y < 0) {
         release(s, p)
         continue
       }
-      q.grip = p.grip += dt
+      q.gripStep = ++p.gripStep
+      q.grip = p.grip = p.gripStep / hz
       if (q.hang > 0) {
         if (a.x * p.dx + a.z * p.dz < -0.3) p.pull += dt
         if (p.pull >= timing.pull && beginClimb(q, s, p)) {
@@ -943,7 +1014,7 @@ function processActions(s: State, live: Player[], inputs: Map<number, Input>) {
       const b = inputs.get(q.id)!
       if (b.jump && !q.tried) {
         q.tried = true
-        if (p.grip >= escapeStart && p.grip <= escapeEnd) {
+        if (canEscape(p.gripStep)) {
           release(s, p)
           q.guard = 0.8
           b.jump = false
@@ -951,13 +1022,13 @@ function processActions(s: State, live: Player[], inputs: Map<number, Input>) {
           continue
         }
       }
-      if (p.grip >= timing.hold) {
+      if (p.gripStep >= gripSteps.release) {
         release(s, p)
         continue
       }
       p.throwBuffer = a.push ? timing.buffer : Math.max(0, p.throwBuffer - dt)
-      if (p.throwBuffer > 0 && p.grip >= throwReady) {
-        const charge = p.grip
+      if (p.throwBuffer > 0 && p.gripStep >= gripSteps.throw) {
+        const charge = p.gripStep
         if (!offsetPlayer(s, q, p.x + 0.86 * p.dx, p.z + 0.86 * p.dz)) {
           release(s, p)
           continue
@@ -1009,7 +1080,7 @@ function processActions(s: State, live: Player[], inputs: Map<number, Input>) {
     q.slam = false
     q.tried = false
     q.groundGrace = q.jumpBuffer = 0
-    p.grip = q.grip = 0
+    p.gripStep = q.gripStep = p.grip = q.grip = 0
     act(p, 'grab')
     if (q.hang > 0) {
       offsetPlayer(s, p, p.x + p.dx * 0.4, p.z + p.dz * 0.4)
@@ -1027,8 +1098,20 @@ function offsetPlayer(s: State, p: Player, x: number, z: number) {
   return true
 }
 
+// Spectators may join the next round, never an existing countdown or duel.
+export function eligible(s: State, p: Player) {
+  return s.phase === 'score' || p.alive
+}
+export function needsOpponent(s: State) {
+  return (
+    !s.training &&
+    (s.phase === 'score' || s.phase === 'count' || s.phase === 'play') &&
+    s.players.filter((p) => p.online && eligible(s, p)).length < 2
+  )
+}
 export function tick(s: State, controls: Map<number, Input>) {
   if (s.phase === 'lobby' || s.phase === 'end') return
+  if (s.pause !== undefined || needsOpponent(s)) return
   if (s.phase === 'count' || s.phase === 'score') {
     s.wait -= dt
     if (s.wait <= 0) {
@@ -1038,7 +1121,7 @@ export function tick(s: State, controls: Map<number, Input>) {
     return
   }
   const live = s.players.filter((p) => p.alive)
-  s.time = Math.round((s.time + dt) * 60) / 60
+  s.time = Math.round((s.time + dt) * hz) / hz
   const inputs = new Map<number, Input>()
   for (const p of live) {
     inputs.set(p.id, p.bot ? botInput(p, s) : { ...(controls.get(p.id) ?? empty()) })
@@ -1056,7 +1139,14 @@ export function tick(s: State, controls: Map<number, Input>) {
   for (const p of live) defense(p, inputs.get(p.id)!, s)
   processActions(s, live, inputs)
   hazards(s, live)
-  for (const p of live) move(p, inputs.get(p.id)!, s)
+  for (const p of live) {
+    const { x, y, z } = p
+    move(p, inputs.get(p.id)!, s)
+    if (s.mapId === 'frachtkai' && y >= waterLevel && p.y < waterLevel) {
+      const f = (waterLevel - y) / (p.y - y)
+      react(s, p, 'splash', x + (p.x - x) * f, z + (p.z - z) * f, p.vx, p.vz)
+    }
+  }
   for (const p of live) if (p.slam && isGrounded(s.mapId, s.round, p, s.time)) groundSlam(p, live, s)
   for (const p of live) {
     if (p.holding >= 0) {
@@ -1099,7 +1189,7 @@ export function tick(s: State, controls: Map<number, Input>) {
       offsetPlayer(s, q, q.x + dx * k, q.z + dz * k)
     }
   for (const p of live)
-    if (p.y < -6) {
+    if (p.y < waterLevel) {
       const by = s.players.find((v) => v.id === p.hitBy)
       if (by && p.blame > 0) by.kos++
       p.alive = false
@@ -1111,8 +1201,9 @@ export function tick(s: State, controls: Map<number, Input>) {
     const win = left.length === 1 ? left[0] : undefined
     s.winner = win?.id ?? -1
     if (win) win.score++
-    const saved = [...s.players].sort((a, b) => b.grabs - a.grabs)[0]
-    const best = [...s.players].sort((a, b) => b.kos - a.kos)[0]
+    const participants = s.players.filter((p) => p.participant)
+    const saved = [...participants].sort((a, b) => b.grabs - a.grabs)[0]
+    const best = [...participants].sort((a, b) => b.kos - a.kos)[0]
     const fallen = live.find((p) => !p.alive)
     s.highlight = best?.kos
       ? best.name + ' hat ' + best.kos + (best.kos === 1 ? ' Person' : ' Personen') + ' vom Dach befördert.'
@@ -1121,6 +1212,11 @@ export function tick(s: State, controls: Map<number, Input>) {
         : fallen
           ? fallen.name + ' verlor nach ' + Math.ceil(s.time) + ' s den Halt.'
           : 'Nach ' + Math.ceil(s.time) + ' s waren noch ' + left.length + ' oben.'
+    s.result = Object.freeze({
+      winner: s.winner,
+      highlight: s.highlight,
+      players: Object.freeze(participants.map(({ id, name, score }) => Object.freeze({ id, name, score }))),
+    })
     s.phase = win && win.score >= 3 ? 'end' : 'score'
     s.wait = 3.5
   }

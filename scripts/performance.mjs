@@ -1,10 +1,12 @@
 import { chromium } from 'playwright'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { mapIds } from '../src/game/maps.ts'
 const b = await chromium.launch({ channel: 'chrome', args: ['--enable-unsafe-swiftshader'] })
 const log = []
+mkdirSync('artifacts/spieltest-3', { recursive: true })
+const output = 'artifacts/spieltest-3/' + (process.env.RUN || 'nachher') + '.json'
 try {
-  const p = await b.newPage({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 })
+  const p = await b.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 })
   p.on('pageerror', console.error)
   await p.goto(process.env.URL || 'http://localhost:5188')
   await p.waitForFunction(() => window.__THREE_GAME_DIAGNOSTICS__)
@@ -68,10 +70,22 @@ try {
     )
     log.push({ map: id, browser: 'Chrome ' + b.version(), device, ...results })
     console.log(id, results)
-    writeFileSync('artifacts/3d-abnahme/performance.json', JSON.stringify(log, null, 2))
+    writeFileSync(output, JSON.stringify(log, null, 2))
     await p.click('#exit')
     await p.click('#leave')
   }
+  const memory = []
+  for (let i = 0; i < 11; i++) {
+    const id = mapIds[i % mapIds.length]
+    await p.selectOption('#map', id)
+    await p.click('#practice')
+    await p.waitForFunction((id) => window.__THREE_GAME_DIAGNOSTICS__?.state?.mapId === id, id)
+    await p.waitForTimeout(500)
+    memory.push(await p.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__.memory))
+    await p.click('#exit')
+    await p.click('#leave')
+  }
+  writeFileSync(output, JSON.stringify({ log, memory }, null, 2))
 } finally {
   await b.close()
 }

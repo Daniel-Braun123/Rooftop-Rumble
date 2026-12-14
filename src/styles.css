@@ -595,6 +595,20 @@ body.playing #world {
 #message:empty {
   display: none;
 }
+#message.dock {
+  top: 16%;
+  transform: translate(-50%,0);
+}
+#message.dock article {
+  padding: 6px 20px;
+}
+#message.dock h2 {
+  font-size: 24px;
+  margin: 0;
+}
+#message.dock p {
+  display: none;
+}
 #message {
   top: 50%;
   transform: translate(-50%, -50%);
@@ -1059,7 +1073,7 @@ dialog:has(#setup),
 .ended #message h2 {
   overflow-wrap: anywhere;
 }
-.ended :is(.clock, #variant, #actions) {
+.ended :is(.clock, #variant) {
   display: none;
 }
 #scores .won {

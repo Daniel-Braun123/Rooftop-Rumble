@@ -55,6 +55,15 @@ export function tone(from: number, to: number, duration: number, type: Oscillato
 }
 export function actionSound(action: string) {
   switch (action) {
+    case 'cover':
+      noise(0.18, 430, 0.52)
+      tone(310, 130, 0.18, 'triangle', 0.11)
+      break
+    case 'splash':
+      tone(126, 40, 0.34, 'sine', 0.26)
+      noise(0.33, 620, 0.9)
+      noise(0.63, 3600, 0.23)
+      break
     case 'dash':
       noise(0.16, 3800, 0.25)
       break
@@ -85,11 +94,19 @@ export function actionSound(action: string) {
       noise(0.35, 1850, 0.29)
       break
     case 'grab':
+      noise(0.18, 1450, 0.31)
+      noise(0.06, 3800, 0.11)
+      break
     case 'catch':
-      noise(0.18, 1100, 0.27)
+      noise(0.1, 850, 0.5)
       tone(132, 60, 0.105, 'sine', 0.18)
       tone(990, 370, 0.07, 'triangle', 0.11)
       noise(0.04, 3800, 0.24)
+      break
+    case 'assist':
+      tone(392, 784, 0.28, 'triangle', 0.13)
+      tone(587, 1175, 0.34, 'sine', 0.085)
+      noise(0.23, 2100, 0.14)
       break
     case 'save':
       noise(0.36, 2450, 0.17)
@@ -128,13 +145,13 @@ const steps = new Map<number, number>()
 export function audioTransition(s: State, prev?: State) {
   if (s.phase !== prev?.phase || prev.round !== s.round) {
     steps.clear()
-    if ((s.phase === 'end' || s.phase === 'score') && s.winner >= 0) win = 4
+    if (prev?.phase === 'play' && (s.phase === 'end' || s.phase === 'score') && s.winner >= 0) win = 4
     else win = 0
     due = 0
     beat = 0
     if (s.phase === 'play') tone(520, 790, 0.26, 'triangle', 0.13)
   }
-  if (s.phase !== 'play' || !prev || prev.phase !== 'play') return
+  if (s.pause !== undefined || s.phase !== 'play' || !prev || prev.phase !== 'play') return
   for (const p of s.players) {
     const before = prev.players.find((q) => q.id === p.id)
     if (!before || !p.alive || !isGrounded(s.mapId, s.round, p, s.time)) continue
@@ -163,7 +180,7 @@ export function warningSound() {
 export function soundtrack(s?: State) {
   if (!audio || audio.state !== 'running' || quiet) return
   const now = audio.currentTime
-  const playing = s?.phase === 'play',
+  const playing = s?.phase === 'play' && s.pause === undefined,
     late = playing && s.time > 43
   const volume = now < duck ? 0.15 : 1
   if (now >= due) {

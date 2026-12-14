@@ -11,6 +11,7 @@ import {
 // Shared, deterministic geometry and hazards. Multiple rooms can run different layouts concurrently.
 export const waves = [12, 19, 26, 33, 44, 52]
 export const duration = 60
+export const waterLevel = -6
 export const warningLead = 2
 export function warningAt(at: number, time: number) {
   return time >= at - warningLead && time < at
@@ -125,6 +126,7 @@ export function isGrounded(
   return ground !== undefined && Math.abs(ground - p.y) <= 0.008
 }
 
+export const pulseHalfWidth = 0.39
 // 1.4 s warning, then a growing wave that can be jumped or dodged.
 export function pulseAt(round: number, t: number, id: MapId = 'baustellendach') {
   if (id === 'baustellendach' ? !mode(round).pulse : id !== 'radar' || !newMaps.radar.pulse) return

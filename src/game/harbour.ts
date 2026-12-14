@@ -1,3 +1,4 @@
+import { waterLevel } from './rounds'
 import * as T from 'three'
 import { createSeededRandom } from '../utils/random'
 import { cube, joint } from './solid'
@@ -551,7 +552,7 @@ export function harbour(scene: T.Scene) {
     street.visible = !dock && id !== 'radar'
     mid.position.y = id === 'radar' ? -25 : dock ? -4 : 0
     fine.visible = !low
-    water.position.y = id === 'frachtkai' ? -6 : id === 'werft' ? -10 : -33
+    water.position.y = id === 'frachtkai' ? waterLevel : id === 'werft' ? -10 : -33
     clock.value = t
     ship.position.set(((t * 1.55 + 46) % 94) - 47, water.position.y, id === 'werft' ? -25 : -20)
     ship.visible = dock

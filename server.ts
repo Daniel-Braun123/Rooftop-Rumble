@@ -1,4 +1,5 @@
 import { encode } from './src/game/wire.ts'
+import { eligible, needsOpponent } from './src/game/arena.ts'
 import { mapIds } from './src/game/maps.ts'
 import { createServer } from 'node:http'
 import { readFile, stat } from 'node:fs/promises'
@@ -57,7 +58,64 @@ function broadcast(g: Game) {
   const data = encode(g.s)
   for (const { ws } of g.clients) if (ws?.readyState === 1 && ws.bufferedAmount < 50000) ws.send(data)
 }
-function remove(g: Game, c: Client) {
+const reservation = 15000
+function resetMatch(g: Game, notice?: string) {
+  const { s } = g
+  g.keys.clear()
+  Object.assign(s, room(s.code, s.host, s.training), { players: s.players, notice })
+  delete s.pause
+  delete s.result
+  for (const p of s.players) Object.assign(p, player(p.id, p.name, p.bot), { online: p.online })
+}
+function reconcile(g: Game, now = performance.now(), expired = false) {
+  const { s } = g
+  if (s.training || s.phase === 'lobby' || s.phase === 'end') return
+  if (needsOpponent(s)) {
+    const remaining = g.clients
+      .filter((c) => !c.ws && eligible(s, c.p))
+      .map((c) => c.lost + reservation - now)
+    if (s.players.filter((p) => eligible(s, p)).length < 2 || !remaining.length) {
+      resetMatch(
+        g,
+        expired
+          ? 'Reservierung abgelaufen. Für die nächste Partie fehlt ein Gegner.'
+          : 'Gegner hat den Raum verlassen. Die Partie wurde beendet.',
+      )
+      return
+    }
+    if (s.pause === undefined) {
+      g.keys.clear()
+      for (const p of s.players) {
+        if (p.held >= 0 || p.holding >= 0) release(s, p)
+        p.jumpBuffer = p.throwBuffer = 0
+        p.lock = false
+      }
+    }
+    s.pause = Math.max(0, Math.min(...remaining) / 1000)
+    return
+  }
+  if (s.pause !== undefined) {
+    delete s.pause
+    if (s.phase === 'score') s.wait = 0
+    else {
+      s.wait = s.phase === 'play' ? 2 : 3
+      s.phase = 'count'
+    }
+  }
+  // With two live opponents left the round continues. A disconnected
+  // participant can watch on return and rejoin at the next draw.
+  if (s.phase !== 'score') for (const p of s.players) if (!p.online) p.alive = false
+}
+function disconnect(g: Game, c: Client) {
+  if (c.p.holding >= 0 || c.p.held >= 0) release(g.s, c.p)
+  c.ws = null
+  c.p.online = c.p.ready = false
+  c.lost = performance.now()
+  g.keys.delete(c.p.id)
+  if (g.s.host === c.p.id) g.s.host = g.clients.find((a) => a.ws)?.p.id ?? g.s.host
+  reconcile(g, c.lost)
+}
+function remove(g: Game, c: Client, expired = false) {
   const { s } = g
   release(s, c.p)
   g.clients = g.clients.filter((a) => a !== c)
@@ -68,14 +126,7 @@ function remove(g: Game, c: Client) {
     return
   }
   if (c.p.id === s.host) s.host = (g.clients.find((a) => a.ws) || g.clients[0]).p.id
-  if (s.players.length < 2 && s.phase !== 'lobby') {
-    s.phase = 'lobby'
-    s.round = 0
-    s.players.forEach((p) => {
-      p.ready = false
-      p.score = 0
-    })
-  }
+  reconcile(g, performance.now(), expired)
   broadcast(g)
 }
 function wlanAddress() {
@@ -143,15 +194,20 @@ sockets.on('connection', (ws, req) => {
         const old = game.clients.find((b) => b.key === a.key)
         if (!old) return error('Dein Platz ist nicht mehr reserviert.')
         // A refresh can reach the proxy before it forwards the previous socket's close.
-        if (old.p.holding >= 0 || old.p.held >= 0) release(s, old.p)
+        if (!old.ws && performance.now() - old.lost >= reservation) {
+          remove(game, old, true)
+          return error('Dein Platz ist nicht mehr reserviert.')
+        }
         const previous = old.ws
-        old.ws = ws
         if (previous) {
+          disconnect(game, old)
           old.key = randomBytes(24).toString('hex')
           game.keys.delete(old.p.id)
           previous.close(4001, 'Session resumed elsewhere')
         }
+        old.ws = ws
         old.p.online = true
+        reconcile(game)
         c = old
         g = game
         if (!game.clients.some((v) => v.p.id === s.host && v.ws)) s.host = old.p.id
@@ -175,6 +231,8 @@ sockets.on('connection', (ws, req) => {
       g = game
       g.clients.push(c)
       s.players.push(p)
+      if (!s.players.some((q) => q.online && q.id === s.host)) s.host = id
+      reconcile(g)
       if (s.training) {
         if (mapIds.includes(a.map)) s.selected = a.map
         if (a.level === 'easy' || a.level === 'hard') s.level = a.level
@@ -208,7 +266,7 @@ sockets.on('connection', (ws, req) => {
       return
     }
     if (a.type === 'input') {
-      if (s.phase !== 'play') return
+      if (s.phase !== 'play' || s.pause !== undefined || !p.alive) return
       const x = Number(a.x) || 0,
         z = Number(a.z) || 0,
         d = Math.max(1, Math.hypot(x, z))
@@ -238,25 +296,18 @@ sockets.on('connection', (ws, req) => {
     )
       resetRound(s)
     if (a.type === 'again' && s.phase === 'end' && s.host === p.id) {
-      s.round = 0
-      s.players.forEach((q) => {
-        q.ready = q.bot
-        q.score = 0
-      })
+      if (!s.training) {
+        g.clients = g.clients.filter((client) => client.ws)
+        s.players = s.players.filter((q) => q.online)
+      }
+      resetMatch(g)
       if (s.training) resetRound(s)
-      else s.phase = 'lobby'
     }
     broadcast(g)
   })
   ws.on('close', () => {
     if (!c || !g || c.ws !== ws) return
-    if (c.p.holding >= 0 || c.p.held >= 0) release(g.s, c.p)
-    c.ws = null
-    c.p.online = false
-    c.p.ready = false
-    c.lost = performance.now()
-    g.keys.delete(c.p.id)
-    if (g.s.host === c.p.id) g.s.host = g.clients.find((a) => a.ws)?.p.id ?? g.s.host
+    disconnect(g, c)
     broadcast(g)
   })
 })
@@ -284,11 +335,12 @@ setInterval(() => {
     frame++
     for (const g of games.values()) {
       for (const c of g.clients) {
-        if (!c.ws && now - c.lost > 15000) remove(g, c)
+        if (!c.ws && now - c.lost >= reservation) remove(g, c, true)
         if (now - c.last > 300) g.keys.delete(c.p.id)
       }
       if (!g.clients.length || g.s.phase === 'lobby' || g.s.phase === 'end') continue
       const phase = g.s.phase
+      if (g.s.pause !== undefined) reconcile(g, now)
       tick(g.s, g.keys)
       for (const input of g.keys.values()) {
         input.dodge = input.jump = input.push = input.grabbedAtPush = input.grabbedAtJump = false

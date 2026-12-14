@@ -5,7 +5,17 @@ import { layout, mode, waves, duration, isGrounded, coversFor, spawnsFor } from 
 import { allMapIds, coverRadius, hitsCover, mapIds, newMaps } from '../src/game/maps.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { tick, room, player, resetRound, initializeRound, empty, queueInput, tiles, floor } from '../src/game/arena.ts'
+import {
+  tick,
+  room,
+  player,
+  resetRound,
+  initializeRound,
+  empty,
+  queueInput,
+  tiles,
+  floor,
+} from '../src/game/arena.ts'
 function setup() {
   const s = room('SAMPLE', 0)
   const a = player(0, 'Mika'),
@@ -452,6 +462,7 @@ test('Kranwerft und Parkdeck bleiben erhalten, aber auch alte Trainingsanfragen 
 
 test('Jede aktive Map hat dieselbe Losgröße und jede Runde zieht genau einmal, auch bei einer Wiederholung', (t) => {
   const s = room('DRAW', 0)
+  s.players = [player(0, 'A'), player(1, 'B')]
   const counts = new Map(mapIds.map((id) => [id, 0]))
   const samples = 100 * mapIds.length
   for (let i = 0; i < samples; i++) {
@@ -818,4 +829,222 @@ test('Ein Sprung direkt vor dem Stampfen löst nach dem Aufprall keinen zweiten 
     assert.equal(a.y, 0)
     assert.equal(a.jumpBuffer, 0)
   }
+})
+
+test('Private Wertung bleibt nach einem Sieg auch über zwei ausgefallene Starts bei 1:0', () => {
+  const { s, a, b, step } = setup()
+  b.y = -7
+  step()
+  assert.equal(s.phase, 'score')
+  assert.equal(a.score, 1)
+  b.online = false
+  step(870)
+  assert.equal(a.score, 1)
+  assert.equal(s.round, 1)
+  assert.equal(s.phase, 'score')
+  b.online = true
+  step(420)
+  assert.equal(s.round, 2)
+  assert.equal(s.phase, 'play')
+  assert.ok(a.alive && b.alive)
+  a.y = -7
+  step(10)
+  assert.equal(b.score, 1)
+})
+
+test('Das Ergebnis bleibt unabhängig von der Wiederbelegung eines Outfits', () => {
+  const s = onMap('radar', 3)
+  s.players[0].score = 2
+  s.players[1].y = s.players[2].y = -7
+  tick(s, new Map())
+  s.players.splice(0, 1, player(0, 'Ersatz'))
+  const { result } = decode(JSON.parse(encode(s)).state)
+  assert.equal(result.players[0].name, 'Spieler 0')
+  assert.equal(result.players[0].score, 3)
+  assert.equal(result.winner, 0)
+})
+for (const reverse of [false, true]) {
+  const grip = (n, action = {}, escape = {}) => {
+    const f = setup()
+    if (reverse) f.s.players.reverse()
+    f.step(n, { grab: true })
+    f.step(1, { grab: true, ...action }, escape)
+    return f
+  }
+  for (const n of [14, 15, 33, 34])
+    test('Befreien Schritt ' + n + ' umgekehrt=' + reverse, () => {
+      const { b, step } = grip(n, {}, { jump: true })
+      const success = n === 15 || n === 33
+      assert.equal(b.held, success ? -1 : 0)
+      assert.equal(b.tried, true)
+      step(12, { grab: true })
+      if (success) assert.equal(b.y, 0)
+    })
+  for (const [n, action] of [
+    [35, 'grab'],
+    [36, 'throw'],
+    [62, 'throw'],
+    [63, 'power'],
+    [89, 'grab'],
+    [90, 'grab'],
+  ])
+    test('Wurf Schritt ' + n + ' umgekehrt=' + reverse, () => {
+      const { a, b, step } = grip(n, { push: n !== 89 })
+      assert.equal(a.action, action)
+      assert.equal(b.held, n === 35 || n === 89 ? 0 : -1)
+      if (n === 35) {
+        step(1, { grab: true })
+        assert.equal(a.action, 'throw')
+      }
+    })
+}
+
+test('Countdown wartet ohne Auslosung, Zuschauer zählen erst ab nächster Runde', () => {
+  const { s, a, b, step } = setup()
+  s.phase = 'count'
+  s.wait = 0.01
+  b.online = false
+  s.players.push(player(2, 'Gast'))
+  step(200)
+  assert.equal(s.phase, 'count')
+  assert.equal(s.time, 3)
+  assert.equal(s.round, 1)
+  b.online = true
+  step()
+  assert.equal(s.phase, 'play')
+  b.y = -7
+  step(5)
+  assert.equal(a.score, 1)
+  assert.equal(s.result.players.length, 2)
+})
+test('Echtes Unentschieden bleibt nach späterem Beitritt erhalten', () => {
+  const { s, a, b, step } = setup()
+  a.y = b.y = -6
+  step()
+  s.players.push(player(2, 'Gast'))
+  const r = decode(JSON.parse(encode(s)).state).result
+  assert.equal(r.winner, -1)
+  assert.deepEqual(
+    r.players.map((p) => p.score),
+    [0, 0],
+  )
+  assert.ok(Object.isFrozen(s.result.players[0]))
+})
+test('Druckwelle unterbricht einen Griff beidseitig', () => {
+  const { s, a, b, step } = setup()
+  s.mapId = 'radar'
+  s.time = 5.97
+  step(1, { grab: true })
+  assert.equal(a.holding, 1)
+  step(2, { grab: true })
+  assert.equal(a.impact, 'pulse')
+  assert.equal(a.holding, -1)
+  assert.equal(b.held, -1)
+  assert.equal(b.gripStep, 0)
+})
+test('Übergang vom Griff zur Kantenrettung und Kontakt vor erfolgreicher Hilfe', () => {
+  const { s, a, b, step } = setup()
+  Object.assign(a, { x: 9.55 })
+  Object.assign(b, { x: 9.96 })
+  step(1, { grab: true })
+  assert.equal(b.held, 0)
+  step(16, {}, { grab: true })
+  assert.ok(b.hang > 0)
+  assert.equal(b.held, -1)
+  step(1, { grab: true }, { grab: true })
+  step(44, { grab: true, x: -1 }, { grab: true })
+  assert.ok(b.climb > 0)
+  assert.deepEqual(
+    s.events.map((e) => e.kind),
+    ['catch'],
+  )
+  step(30)
+  assert.deepEqual(
+    s.events.map((e) => e.kind),
+    ['catch', 'assist'],
+  )
+})
+test('Einbrechender Halt unterbricht die Stützpose ohne Rettungssignal', () => {
+  const { s, b, step } = setup()
+  Object.assign(b, { edgeX: 9.98, edgeY: 0, edgeZ: 8, climb: 0.35, assisted: true, climbX: 9.5, climbZ: 8 })
+  s.time = 11.99
+  step()
+  assert.equal(b.climb, 0)
+  assert.ok(b.vy < 0)
+  assert.equal(s.events.length, 0)
+})
+for (const at of [6, 48])
+  test('Radar gleiche Distanz, offene Flanke, Sprung und Parade bei ' + at + ' s', () => {
+    const s = onMap('radar', 4)
+    const [safe, hit, jump, parry] = s.players
+    const r = 5.9
+    Object.assign(safe, { x: r / Math.sqrt(2), z: r / Math.sqrt(2) })
+    Object.assign(hit, { x: Math.sqrt(r * r - 2.85 ** 2), z: 2.85 })
+    Object.assign(jump, { x: 0, z: -r, y: 1, vy: 1 })
+    Object.assign(parry, { x: -r, z: 0 })
+    s.time = at + 0.91
+    tick(s, new Map([[3, { ...empty(), dodge: true }]]))
+    assert.equal(hit.impact, 'pulse')
+    for (const p of [safe, jump, parry]) {
+      assert.equal(p.impact, '')
+      assert.equal(p.lastWave, at)
+    }
+    assert.equal(s.events.length, 1)
+    assert.equal(s.events[0].kind, 'cover')
+    assert.ok(Math.abs(s.events[0].x - 2.025) < 1e-6)
+  })
+for (const points of [0, 2])
+  test('Wasserkontakt genau einmal bis zur Wertung mit ' + points + ' Punkten', () => {
+    const s = onMap('frachtkai')
+    const [a, b] = s.players
+    a.score = points
+    Object.assign(b, { x: 0, y: -5.85, z: 2, vx: 3, vy: -5 })
+    tick(s, new Map())
+    assert.equal(s.events.length, 0)
+    const prev = b.x
+    tick(s, new Map())
+    assert.equal(s.phase, points === 2 ? 'end' : 'score')
+    assert.equal(s.events[0].kind, 'splash')
+    assert.ok(s.events[0].x > prev && s.events[0].x < b.x)
+    tick(s, new Map())
+    assert.equal(s.events.length, 1)
+    assert.equal(decode(JSON.parse(encode(s)).state).events[0].id, b.id)
+  })
+
+test('Leitung erhält alle Griffschritte und bei Schritt 90 löst sich der Griff auch ohne Wurf', () => {
+  const { s, a, b, step } = setup()
+  for (let n = 0; n <= 90; n++) {
+    step(1, { grab: true })
+    const packet = decode(JSON.parse(encode(s)).state)
+    for (const p of packet.players) assert.equal(p.gripStep, n === 90 ? 0 : n)
+    if (n < 90) assert.equal(b.held, 0)
+  }
+  assert.equal(a.holding, -1)
+  assert.equal(b.held, -1)
+})
+
+test('Reservierung in einem Raum hält nur dessen Uhr an und verbraucht kein Los', () => {
+  const first = setup()
+  const second = setup()
+  first.b.online = false
+  const start = first.s.time
+  resetRound(first.s, () => assert.fail('kein Los ohne Gegner'))
+  first.step(240)
+  second.step(240)
+  assert.equal(first.s.time, start)
+  assert.equal(first.s.round, 1)
+  assert.equal(second.s.time, start + 4)
+  assert.equal(second.s.phase, 'play')
+})
+
+test('Befreiung auf der letzten erlaubten Stufe bleibt einmalig und startet keinen Sprung', () => {
+  const { a, b, step } = setup()
+  step(14, { grab: true })
+  step(1, { grab: true }, { jump: true })
+  step(18, { grab: true })
+  step(1, { grab: true }, { jump: true })
+  assert.equal(b.held, a.id)
+  assert.equal(a.gripStep, 33)
+  assert.equal(b.tried, true)
+  assert.equal(b.jumpBuffer, 0)
 })
