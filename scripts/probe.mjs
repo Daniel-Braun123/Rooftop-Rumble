@@ -45,7 +45,7 @@ export async function probe(options = {}) {
 export async function fixture() {
   const p = await probe()
   await p.goto(url)
-  await p.selectOption('#map', 'parkdeck')
+  await p.selectOption('#map', 'baustellendach')
   await p.click('#practice')
   await p.waitForFunction(() => window.__THREE_GAME_DIAGNOSTICS__.state?.phase === 'count')
   await p.evaluate(() => {

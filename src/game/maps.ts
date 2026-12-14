@@ -122,7 +122,10 @@ export const newMaps = {
 
 export type NewMapId = keyof typeof newMaps
 export type MapId = 'baustellendach' | NewMapId
-export const mapIds: readonly MapId[] = ['baustellendach', ...(Object.keys(newMaps) as NewMapId[])]
+export const allMapIds: readonly MapId[] = ['baustellendach', ...(Object.keys(newMaps) as NewMapId[])]
+// Temporarily keep the two-storey arenas out of training and multiplayer.
+const disabledMaps = new Set<MapId>(['werft', 'parkdeck'])
+export const mapIds: readonly MapId[] = allMapIds.filter((id) => !disabledMaps.has(id))
 
 export function inside(area: Pick<Surface, 'x' | 'z' | 'w' | 'd'>, x: number, z: number, margin = 0) {
   return (

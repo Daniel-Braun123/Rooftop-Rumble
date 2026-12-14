@@ -12,11 +12,12 @@ try {
   })
   await page.goto(process.env.URL || 'http://localhost:5204')
   for (const map of ['baustellendach', 'parkdeck']) {
-    await page.selectOption('#map', map)
+    await page.selectOption('#map', 'baustellendach')
     await page.click('#practice')
     await page.waitForFunction(() => window.__THREE_GAME_DIAGNOSTICS__.state?.phase === 'play')
     await page.evaluate((map) => {
       const f = window.__ROOF_DEV__.freeze(0, 2)
+      f.mapId = map
       if (map === 'baustellendach') {
         f.players.forEach((p) => {
           p.x = Math.sign(p.x) * 9.4

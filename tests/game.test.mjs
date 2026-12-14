@@ -2,10 +2,10 @@ import { Group, Vector3 } from 'three'
 import { legSolver, stepForward, stepLift } from '../src/entities/gait.ts'
 import { ragdoll } from '../src/entities/ragdoll.ts'
 import { layout, mode, waves, duration, isGrounded, coversFor, spawnsFor } from '../src/game/rounds.ts'
-import { coverRadius, hitsCover, mapIds, newMaps } from '../src/game/maps.ts'
+import { allMapIds, coverRadius, hitsCover, mapIds, newMaps } from '../src/game/maps.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { tick, room, player, resetRound, empty, queueInput, tiles, floor } from '../src/game/arena.ts'
+import { tick, room, player, resetRound, initializeRound, empty, queueInput, tiles, floor } from '../src/game/arena.ts'
 function setup() {
   const s = room('SAMPLE', 0)
   const a = player(0, 'Mika'),
@@ -433,12 +433,24 @@ test('Gelenke halten beim Sturz ihre Länge, landen auf Beton und blenden wieder
 function onMap(id, count = 2) {
   const s = room('MAP', 0)
   s.players = Array.from({ length: count }, (_, i) => player(i, 'Spieler ' + i))
-  resetRound(s, () => (mapIds.indexOf(id) + 0.5) / mapIds.length)
+  initializeRound(s, id)
   s.phase = 'play'
   return s
 }
 
-test('Jede Map hat dieselbe Losgröße und jede Runde zieht genau einmal, auch bei einer Wiederholung', (t) => {
+test('Kranwerft und Parkdeck bleiben erhalten, aber auch alte Trainingsanfragen starten nur aktive Maps', () => {
+  assert.deepEqual(mapIds, ['baustellendach', 'frachtkai', 'radar'])
+  for (const id of ['werft', 'parkdeck']) {
+    assert.ok(allMapIds.includes(id))
+    const s = Object.assign(room('TRAIN', 0, true), { selected: id })
+    for (const draw of [0, 0.25, 0.45, 0.99]) {
+      resetRound(s, () => draw)
+      assert.equal(s.mapId, mapIds[Math.floor(draw * mapIds.length)])
+    }
+  }
+})
+
+test('Jede aktive Map hat dieselbe Losgröße und jede Runde zieht genau einmal, auch bei einer Wiederholung', (t) => {
   const s = room('DRAW', 0)
   const counts = new Map(mapIds.map((id) => [id, 0]))
   const samples = 100 * mapIds.length
@@ -451,7 +463,7 @@ test('Jede Map hat dieselbe Losgröße und jede Runde zieht genau einmal, auch b
     mapIds.map(() => 100),
   )
 
-  const draws = [0.26, 0.26, 0.87]
+  const draws = [0.4, 0.4, 0.87]
   const rng = t.mock.method(Math, 'random', () => draws.shift())
   resetRound(s)
   assert.equal(s.mapId, mapIds[1])
@@ -470,7 +482,7 @@ test('Jede Map hat dieselbe Losgröße und jede Runde zieht genau einmal, auch b
 })
 
 test('Alle Maps starten mit vier freien, spiegelgleichen Plätzen auf demselben Stockwerk', () => {
-  for (const id of mapIds) {
+  for (const id of allMapIds) {
     const s = onMap(id, 4)
     assert.equal(s.mapId, id)
     assert.equal(
@@ -734,7 +746,7 @@ import {
   surfacesFor,
 } from '../src/game/rounds.ts'
 test('Zwei volle Sekunden Vorwarnung und gemeinsamer Kollisionszeitpunkt auf jeder Karte', () => {
-  for (const id of mapIds)
+  for (const id of allMapIds)
     for (const at of collapseTimes(id)) {
       const plate = surfacesFor(id, 1).find((p) => p.at === at)
       assert.ok(plate)

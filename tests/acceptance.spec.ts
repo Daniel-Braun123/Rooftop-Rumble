@@ -45,9 +45,10 @@ test('Zehn Wechsel, alle Karten, Grafik und erneuter Beitritt', async ({ page })
   await expect(page.locator('#quality')).toHaveValue('low')
   await expect(page.locator('#volume')).toHaveValue('24')
   await page.keyboard.press('Escape')
+  await expect(page.locator('#map option')).toHaveText(['Zufall', 'Baustellendach', 'Frachtkai', 'Radarstation'])
   const memory = []
   for (let i = 0; i < 11; i++) {
-    const id = mapIds[i % 5]
+    const id = mapIds[i % mapIds.length]
     await page.selectOption('#map', id)
     await page.selectOption('#level', ['easy', 'normal', 'hard'][i % 3])
     await page.click('#practice')
@@ -61,7 +62,7 @@ test('Zehn Wechsel, alle Karten, Grafik und erneuter Beitritt', async ({ page })
     const png = PNG.sync.read(await page.locator('canvas').screenshot())
     expect(new Set(png.data).size).toBeGreaterThan(90)
     memory.push(await page.evaluate(() => (window as any).__THREE_GAME_DIAGNOSTICS__.memory))
-    if (i < 5) await page.screenshot({ path: folder + id + '-schmal.png' })
+    if (i < mapIds.length) await page.screenshot({ path: folder + id + '-schmal.png' })
     await page.click('#repeat')
     await expect.poll(async () => (await state(page)).phase).toBe('count')
     expect((await state(page)).mapId).toBe(id)
@@ -69,7 +70,7 @@ test('Zehn Wechsel, alle Karten, Grafik und erneuter Beitritt', async ({ page })
     await page.click('#leave')
     await expect(page.locator('#home')).toBeVisible()
   }
-  expect(memory[10]).toEqual(memory[5])
+  expect(memory[10]).toEqual(memory[10 - mapIds.length])
   console.log('GPU-Ressourcen', JSON.stringify(memory))
 })
 test('Verzögerte Sitzung, später Beitritt, Griffabbruch und Leitungswechsel', async ({

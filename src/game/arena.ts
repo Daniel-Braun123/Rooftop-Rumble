@@ -194,8 +194,15 @@ function act(p: Player, name: string) {
   p.flash = 0.27
 }
 export function resetRound(s: State, random = Math.random) {
+  const mapId =
+    s.training && s.selected && mapIds.includes(s.selected)
+      ? s.selected
+      : mapIds[Math.floor(random() * mapIds.length)]
+  initializeRound(s, mapId)
+}
+export function initializeRound(s: State, mapId: MapId) {
   s.round++
-  s.mapId = s.training && s.selected ? s.selected : mapIds[Math.floor(random() * mapIds.length)]
+  s.mapId = mapId
   s.wait = 3
   s.phase = 'count'
   s.time = 0
